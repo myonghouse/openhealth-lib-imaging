@@ -1,6 +1,6 @@
 # OpenHealth Imaging
 
-[![Build](https://github.com/myonghouse/openhealth-imaging/actions/workflows/build.yml/badge.svg)](https://github.com/myonghouse/openhealth-imaging/actions/workflows/build.yml)
+[![Build](https://github.com/myonghouse/openhealth-lib-imaging/actions/workflows/build.yml/badge.svg)](https://github.com/myonghouse/openhealth-lib-imaging/actions/workflows/build.yml)
 
 A standalone DICOM and 3D visualization library shared by [OpenHealth Web](https://github.com/myonghouse/openhealth-web) and Apple clients. The Rust engine handles local image decoding, windowing, multi-planar reconstruction, projections, surface generation, segmentations, measurements and longitudinal review. The browser SDK also renders the skeletal and muscular atlas in WebGL 2.
 
@@ -37,7 +37,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x
 bash scripts/apple.sh
 ```
 
-Add the generated local package in `apple/` to Xcode. Alternatively, extract the Apple artifact from [Actions](https://github.com/myonghouse/openhealth-imaging/actions/workflows/build.yml) and use the included package with its XCFramework.
+Add the generated local package in `apple/` to Xcode. Alternatively, extract the Apple artifact from [Actions](https://github.com/myonghouse/openhealth-lib-imaging/actions/workflows/build.yml) and use the included package with its XCFramework.
 
 ```swift
 import OpenHealthImaging
