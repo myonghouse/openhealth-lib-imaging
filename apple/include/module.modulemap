@@ -1,0 +1,4 @@
+module COpenHealthImaging {
+  header "OpenHealthImaging.h"
+  export *
+}

@@ -1,0 +1,83 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Rust, WASM and imaging SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - name: Install WebAssembly toolchain
+        run: |
+          rustup target add wasm32-unknown-unknown
+          archive=wasm-pack-v0.14.0-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.14.0/$archive.tar.gz" -o "$RUNNER_TEMP/wasm-pack.tar.gz"
+          echo "278a8d668085821f4d1a637bd864f1713f872b0ae3a118c77562a308c0abfe8d  $RUNNER_TEMP/wasm-pack.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/wasm-pack.tar.gz" -C "$RUNNER_TEMP" "$archive/wasm-pack"
+          echo "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - run: npm ci --prefix sdk
+      - name: Test TypeScript modules and Python interoperability
+        run: npm test --prefix sdk
+      - name: Test Rust and build WebAssembly
+        run: |
+          cargo test --locked
+          wasm-pack build --target web --release --out-dir dist/wasm --out-name imaging --no-pack
+          node scripts/test-wasm.mjs
+      - name: Pack imaging library
+        run: npm pack ./sdk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: imaging-wasm
+          path: dist/wasm/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: imaging-sdk
+          path: openhealth-imaging-*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  apple:
+    name: Apple XCFramework and Swift tests
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build XCFramework, type-check iOS and test macOS
+        run: bash scripts/apple.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpenHealthImaging-Apple
+          path: |
+            apple/Artifacts/COpenHealthImaging.xcframework
+            apple/Package.swift
+            apple/Sources
+            apple/Tests
+            public/atlas
+          if-no-files-found: error
+          retention-days: 14

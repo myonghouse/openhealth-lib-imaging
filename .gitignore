@@ -1,0 +1,15 @@
+target/
+node_modules/
+dist/
+artifacts/
+apple/.build/
+apple/Artifacts/
+*.tgz
+*.ohai
+*.dcm
+*.dicom
+*.nii*
+*.onnx
+.env*
+.DS_Store
+__pycache__/

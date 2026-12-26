@@ -1,0 +1,39 @@
+{
+  "name": "@openhealth/imaging",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "python/ohai.py",
+    "OHAI.md"
+  ],
+  "exports": {
+    "./dicom": {
+      "types": "./dist/dicom.d.ts",
+      "import": "./dist/dicom.js"
+    },
+    "./anatomy": {
+      "types": "./dist/anatomy.d.ts",
+      "import": "./dist/anatomy.js"
+    },
+    "./analysis": {
+      "types": "./dist/analysis.d.ts",
+      "import": "./dist/analysis.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/myonghouse/openhealth-imaging.git",
+    "directory": "sdk"
+  }
+}
