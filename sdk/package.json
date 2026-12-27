@@ -6,7 +6,6 @@
   "sideEffects": false,
   "files": [
     "dist",
-    "python/ohai.py",
     "OHAI.md"
   ],
   "exports": {

@@ -513,3 +513,312 @@ fn segmentation_survives_switches_and_rejects_failed_replacements() {
         first
     );
 }
+
+#[test]
+fn plane_edits_follow_display_orientation_and_invalidate_surfaces() {
+    let mut s = Imaging::new();
+    for z in [0, 2, 4, 6, 8] {
+        add(&mut s, &ct(z, "synthetic"));
+    }
+    get(&mut s, json!({"op":"catalog"}));
+    let edit = r#"{"op":"set_segment_plane","plane":"coronal","index":1}"#;
+    let read = r#"{"op":"segment_plane","plane":"sagittal","index":1}"#;
+    let stl = r#"{"op":"stl","segmented":true}"#;
+    let mut plane = [0; 15];
+    plane[4] = 1; // z=3, x=1 in a 3x5 coronal plane
+    assert_eq!(s.execute(read, &[]).unwrap(), [0; 15]);
+    assert!(s.execute(edit, &[1; 14]).is_err());
+    assert!(s.execute(stl, &[]).is_err());
+    let undo = s.execute(edit, &plane).unwrap();
+    assert_eq!(undo, [0; 15]);
+    assert_eq!(s.execute(read, &[]).unwrap(), plane);
+    let axial = r#"{"op":"segment_plane","plane":"axial","index":3}"#;
+    assert_eq!(s.execute(axial, &[]).unwrap(), [0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    let before = s.execute(stl, &[]).unwrap();
+    let mut invalid = plane;
+    invalid[0] = 1;
+    invalid[14] = 2;
+    assert!(s.execute(edit, &invalid).is_err());
+    assert_eq!(s.execute(read, &[]).unwrap(), plane);
+    assert_eq!(s.execute(edit, &undo).unwrap(), plane);
+    assert_eq!(s.execute(stl, &[]).unwrap_err(), "no_surface");
+    s.execute(edit, &plane).unwrap();
+    assert_eq!(s.execute(stl, &[]).unwrap(), before);
+    assert_eq!(
+        get(&mut s, json!({"op":"stats","segmented":true}))["count"],
+        1
+    );
+}
+
+#[test]
+fn cropped_mesh_volume_and_mip_keep_the_same_center() {
+    let mut s = Imaging::new();
+    for z in [0, 2, 4, 6, 8, 10, 12] {
+        add(&mut s, &ct(z, "synthetic"));
+    }
+    get(&mut s, json!({"op":"catalog"}));
+    let mut mask = [0; 63];
+    mask[13] = 1;
+    s.execute(r#"{"op":"segment"}"#, &mask).unwrap();
+    for plane in ["mesh", "volume", "mip"] {
+        let cmd = json!({"op":"render","segmented":true,"plane":plane,"size":128,
+                         "start":0,"end":2,"opacity":1,"voi":"SIGMOID"});
+        let pixels = s.execute(&cmd.to_string(), &[]).unwrap();
+        let rows: Vec<_> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[0] > 0)
+            .map(|(i, _)| i / 128)
+            .collect();
+        assert!(!rows.is_empty(), "{plane}");
+        assert_eq!(rows.first().unwrap() + rows.last().unwrap(), 127, "{plane}");
+        assert!(rows.iter().all(|&row| (50..78).contains(&row)), "{plane}");
+    }
+}
+
+#[test]
+fn cumulative_lateral_drift_cannot_enable_3d() {
+    let mut s = Imaging::new();
+    for z in 0..5 {
+        let mut bytes = ct(z, "synthetic");
+        let old = element((0x20, 0x32), "DS", format!("0\\0\\{z}").into_bytes());
+        let pos = bytes.windows(old.len()).position(|b| b == old).unwrap();
+        let new = element((0x20, 0x32), "DS", format!("0.0{z}\\0\\{z}").into_bytes());
+        bytes.splice(pos..pos + old.len(), new);
+        add(&mut s, &bytes);
+    }
+    assert_eq!(
+        get(&mut s, json!({"op":"catalog"}))["series"][0]["stack"],
+        false
+    );
+    assert!(s
+        .execute(r#"{"op":"render","plane":"axial","width":100}"#, &[])
+        .is_ok());
+    assert_eq!(
+        s.execute(
+            r#"{"op":"render","plane":"mip","size":64,"width":100}"#,
+            &[]
+        )
+        .unwrap_err(),
+        "geometry"
+    );
+}
+
+#[test]
+fn principal_mip_preserves_axes_depth_and_slab_limits() {
+    let mut s = Imaging::new();
+    for z in 0..5 {
+        add(&mut s, &ct(z, "synthetic"));
+    }
+    get(&mut s, json!({"op":"catalog"}));
+    // Isolate one off-center voxel in an anisotropic volume. A second voxel
+    // outside the selected slab must never show up, even in the top view.
+    let mut mask = [0; 45];
+    mask[3 * 9 + 2 * 3 + 2] = 1;
+    mask[0] = 1;
+    s.execute(r#"{"op":"segment"}"#, &mask).unwrap();
+    for (yaw, pitch, dx, dy) in [
+        (0, 0, 1, -1),
+        (180, 0, -1, -1),
+        (90, 0, -1, -1),
+        (-90, 0, 1, -1),
+        (0, 90, 1, -1),
+        (0, -90, 1, 1),
+    ] {
+        let cmd = json!({"op":"render","plane":"mip","size":128,"segmented":true,
+                         "start":1,"end":3,"yaw":yaw,"pitch":pitch});
+        let pixels = s.execute(&cmd.to_string(), &[]).unwrap();
+        let mut count = 0;
+        for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            if p[0] == 0 {
+                continue;
+            }
+            count += 1;
+            assert_eq!(*p, [255; 4]);
+            assert_eq!(
+                (i % 128 >= 64, i / 128 >= 64),
+                (dx > 0, dy > 0),
+                "{yaw}, {pitch}"
+            );
+        }
+        assert!(count > 0);
+    }
+}
+
+#[test]
+fn patient_camera_reorients_all_3d_views_without_rewriting_the_mask() {
+    let mut s = Imaging::new();
+    for z in 0..5 {
+        let mut bytes = ct(z, "synthetic");
+        let old = element((0x20, 0x37), "DS", br"1\0\0\0\1\0".to_vec());
+        let position = bytes.windows(old.len()).position(|b| b == old).unwrap();
+        let new = element((0x20, 0x37), "DS", br"-1\0\0\0\1\0".to_vec());
+        bytes.splice(position..position + old.len(), new);
+        add(&mut s, &bytes);
+    }
+    assert_eq!(
+        get(&mut s, json!({"op":"catalog"}))["series"][0]["stack"],
+        true
+    );
+    let mut mask = [0; 45];
+    mask[9 + 5] = 1;
+    s.execute(r#"{"op":"segment"}"#, &mask).unwrap();
+    for plane in ["mesh", "mip", "volume"] {
+        for patient in [true, false] {
+            let cmd = json!({"op":"render","plane":plane,"segmented":true,"size":128,
+                "opacity":1,"patient_orientation":patient});
+            let bytes = s.execute(&cmd.to_string(), &[]).unwrap();
+            let mut count = 0;
+            for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                if pixel[0] == 0 {
+                    continue;
+                }
+                assert_eq!((i % 128 < 64, i / 128 < 64), (patient, patient), "{plane}");
+                count += 1;
+            }
+            assert!(count > 0, "{plane}");
+        }
+    }
+    assert_eq!(s.execute(r#"{"op":"segment_bytes"}"#, &[]).unwrap(), mask);
+}
+
+#[test]
+fn volume_lighting_does_not_sample_outside_the_selected_slab() {
+    let mut s = Imaging::new();
+    for z in 0..5 {
+        add(&mut s, &ct(z, "synthetic"));
+    }
+    get(&mut s, json!({"op":"catalog"}));
+    let mut mask = [0; 45];
+    mask[22] = 1;
+    let render = |s: &mut Imaging, m: &[u8]| {
+        s.execute(r#"{"op":"segment"}"#, m).unwrap();
+        s.execute(r#"{"op":"render","segmented":true,"plane":"volume","start":2,"end":2,"size":128,"opacity":1}"#,&[]).unwrap()
+    };
+    let before = render(&mut s, &mask);
+    mask[4] = 1;
+    assert_eq!(render(&mut s, &mask), before);
+}
+
+#[test]
+fn physical_brush_swaps_only_the_selected_voxels() {
+    let mut s = Imaging::new();
+    for z in 0..5 {
+        add(&mut s, &ct(z, "synthetic"));
+    }
+    get(&mut s, json!({"op":"catalog"}));
+    let paint = r#"{"op":"segment_brush","voxel":[1,1,2],"radius_mm":1}"#;
+    let undo = s.execute(paint, &[]).unwrap();
+    // X spacing 0.5, Y spacing 2, Z spacing 1.
+    assert_eq!(undo, [0; 5]);
+    let mask = s.execute(r#"{"op":"segment_bytes"}"#, &[]).unwrap();
+    let indices: Vec<_> = mask
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| (v > 0).then_some(i))
+        .collect();
+    assert_eq!(indices, [13, 21, 22, 23, 31]);
+    assert!(s.execute(paint, &[]).unwrap().is_empty());
+    assert!(s.execute(paint, &[2; 5]).is_err());
+    assert!(s.execute(paint, &[0; 4]).is_err());
+    let redo = s.execute(paint, &undo).unwrap();
+    assert_eq!(redo, [1; 5]);
+    assert_eq!(s.execute(paint, &redo).unwrap(), undo);
+    let erase = r#"{"op":"segment_brush","voxel":[0,1,2],"radius_mm":0,"erase":true}"#;
+    assert_eq!(s.execute(erase, &[]).unwrap(), [1]);
+    assert_eq!(
+        get(&mut s, json!({"op":"stats","segmented":true}))["count"],
+        4
+    );
+}
+
+#[test]
+fn picks_use_render_depth_and_ignore_empty_pixels() {
+    let mut s = Imaging::new();
+    for z in 0..5 {
+        add(&mut s, &ct(z, "synthetic"));
+    }
+    get(&mut s, json!({"op":"catalog"}));
+    let mut mask = [0; 45];
+    mask[22] = 1;
+    s.execute(r#"{"op":"segment"}"#, &mask).unwrap();
+    for (plane, yaw) in [("mesh", 0), ("volume", 0), ("mip", 0), ("mip", 27)] {
+        let mut cmd = json!({"op":"pick","plane":plane,"segmented":true,"size":129,
+            "yaw":yaw,"points":[[64,64]]});
+        let hit = get(&mut s, cmd.clone());
+        if plane == "mesh" {
+            assert_eq!(hit[0], 1);
+            assert_eq!(hit[2], 2);
+        } else {
+            assert_eq!(hit, json!([1, 1, 2]));
+        }
+        cmd["points"] = json!([[0, 0]]);
+        assert_eq!(get(&mut s, cmd.clone()), Value::Null);
+        cmd["points"] = json!([[129, 5]]);
+        assert_eq!(s.execute(&cmd.to_string(), &[]).unwrap_err(), "point");
+    }
+}
+
+#[test]
+fn metadata_export_preserves_original_and_pixel_data() {
+    let original = ct(2, "synthetic");
+    let mut session = Imaging::new();
+    let inspect = |session: &mut Imaging, file: &[u8]| -> Value {
+        serde_json::from_slice(&session.execute(r#"{"op":"metadata"}"#, file).unwrap()).unwrap()
+    };
+    let tag_value = |rows: Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["tag"] == json!([16, 32]))
+            .unwrap()["value"]
+            .clone()
+    };
+    let revised = session
+        .execute(
+            r#"{"op":"metadata_export","edits":[{"tag":[16,32],"value":"trial-id"}]}"#,
+            &original,
+        )
+        .unwrap();
+    assert_eq!(tag_value(inspect(&mut session, &original)), "synthetic");
+    assert_eq!(tag_value(inspect(&mut session, &revised)), "trial-id");
+    let before = dicom_object::from_reader(original.as_slice()).unwrap();
+    let after = dicom_object::from_reader(revised.as_slice()).unwrap();
+    assert_eq!(
+        before.element_by_name("PixelData").unwrap(),
+        after.element_by_name("PixelData").unwrap()
+    );
+    assert!(session
+        .execute(
+            r#"{"op":"metadata_export","edits":[{"tag":[40,16],"value":"2"}]}"#,
+            &original
+        )
+        .is_err());
+}
+
+#[test]
+fn nested_metadata_edit_targets_only_the_selected_item() {
+    let mut data = ct(0, "original");
+    let name = element((16, 16), "PN", b"Example".to_vec());
+    let mut item = vec![0xfe, 0xff, 0x00, 0xe0];
+    item.extend((name.len() as u32).to_le_bytes());
+    item.extend(name);
+    data.extend([0x40, 0, 0x75, 2, b'S', b'Q', 0, 0]);
+    data.extend((2 * item.len() as u32).to_le_bytes());
+    data.extend(&item);
+    data.extend(&item);
+    let mut s = Imaging::new();
+    let output=s.execute(r#"{"op":"metadata_export","edits":[{"parents":[[[64,629],1]],"tag":[16,16],"value":"Corrected"}]}"#,&data).unwrap();
+    let info: Value =
+        serde_json::from_slice(&s.execute(r#"{"op":"metadata"}"#, &output).unwrap()).unwrap();
+    let sequence = info
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["keyword"] == "RequestAttributesSequence")
+        .unwrap();
+    assert_eq!(sequence["items"][0][0]["value"], "Example");
+    assert_eq!(sequence["items"][1][0]["value"], "Corrected");
+}

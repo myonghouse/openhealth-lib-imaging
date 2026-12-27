@@ -16,7 +16,7 @@ public actor ImagingSession {
     }
     deinit { oh_imaging_free(handle) }
 
-    /// Returns binary data for render, video, review, roi3d, roi_stl, hu, segment_bytes, anatomy and stl. Other results are UTF-8 JSON.
+    /// Returns binary data for render, video, review, roi3d, roi_stl, hu, segment_bytes, segment_brush, segment_plane, set_segment_plane, anatomy and stl. Other results are UTF-8 JSON.
     public func execute(_ command: String, bytes: Data = Data()) throws -> Data {
         guard !command.utf8.contains(0) else { throw ImagingError.bridge }
         var count = 0
@@ -49,6 +49,27 @@ extension ImagingSession {
             return try execute(#"{"op":"segment_bytes","series":\#(series),"start":\#(range.lowerBound),"end":\#(range.upperBound)}"#)
         }
         return try execute(#"{"op":"segment_bytes","series":\#(series)}"#)
+    }
+
+    public enum SlicePlane: String, Sendable { case axial, coronal, sagittal }
+
+    /// Display order, one byte per pixel. An absent mask reads as zeros.
+    public func segmentationPlane(series: Int, plane: SlicePlane, index: Int) throws -> Data {
+        try execute(#"{"op":"segment_plane","series":\#(series),"plane":"\#(plane.rawValue)","index":\#(index)}"#)
+    }
+
+    /// Replace one plane and return its previous bytes for undo.
+    @discardableResult
+    public func replaceSegmentationPlane(_ pixels: Data, series: Int, plane: SlicePlane, index: Int) throws -> Data {
+        try execute(#"{"op":"set_segment_plane","series":\#(series),"plane":"\#(plane.rawValue)","index":\#(index)}"#, bytes: pixels)
+    }
+
+    /// Paint a physical sphere or pass its previous bytes to undo the same stroke.
+    public func brushSegmentation(series: Int, voxel: [Int], radiusMM: Double,
+                                  erase: Bool = false, restore: Data = Data()) throws -> Data {
+        guard voxel.count == 3, radiusMM.isFinite else { throw ImagingError.response("geometry") }
+        let command = #"{"op":"segment_brush","series":\#(series),"voxel":\#(voxel),"radius_mm":\#(radiusMM),"erase":\#(erase)}"#
+        return try execute(command, bytes: restore)
     }
 
     public func clearSegmentation(series: Int) throws {

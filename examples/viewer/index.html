@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>OpenHealth • Imaging workspace</title>
+  <link rel="stylesheet" href="/examples/viewer/viewer.css" />
+  <header>
+    <strong><span>✣</span> OpenHealth</strong><b>Imaging</b
+    ><small id="study">Synthetic CT</small>
+    <button id="tagOpen">Metadata</button><button id="demo">Demo</button
+    ><label class="button"
+      >Open DICOM<input id="open" type="file" multiple hidden
+    /></label>
+  </header>
+  <dialog id="tags">
+    <form method="dialog"><button>Close</button></form>
+    <h2>DICOM metadata</h2>
+    <label>Inspect file <input id="tagFile" type="file" /></label>
+    <label>Search tags <input id="tagQuery" type="search" /></label>
+    <output id="tagStatus" role="status"></output>
+    <div id="tagRows"></div>
+    <button id="tagExport" disabled>Download edited copy</button>
+  </dialog>
+  <main>
+    <div class="tools">
+      <div id="tools" role="group" aria-label="Slice tool">
+        <button value="focus" aria-pressed="true">Crosshair</button
+        ><button value="pan">Pan</button> <button value="mark">Mark</button
+        ><button value="length">Ruler</button
+        ><button value="angle">Angle</button><button value="cobb">Cobb</button
+        ><button value="roi">ROI</button><button value="sample">Value</button>
+        <button value="brush">3D brush</button
+        ><button value="erase">Erase</button>
+      </div>
+      <label
+        >Radius
+        <input type="range" id="radius" min="1" max="30" value="8" /><output
+          id="mm"
+          >8 mm</output
+        ></label
+      >
+      <button id="undo" disabled>Undo</button
+      ><button id="redo" disabled>Redo</button>
+      <button id="reset">Reset view</button>
+    </div>
+    <div class="tools">
+      <label
+        >Series
+        <select id="seriesList"></select
+      ></label>
+      <label>Level <input id="wc" type="number" step="any" /></label>
+      <label>Width <input id="ww" type="number" step="any" min="0.01" /></label>
+      <label><input id="inverse" type="checkbox" />Invert</label>
+      <label><input id="mpr" type="checkbox" />MPR</label>
+      <button id="play">Play</button>
+      <select aria-label="Speed" id="rate">
+        <option>0.25</option>
+        <option>0.5</option>
+        <option selected>1</option>
+        <option>2</option>
+        <option>4</option>
+      </select>
+      <button id="png">PNG</button><button id="stl">STL</button>
+    </div>
+    <div class="grid">
+      <section>
+        <nav>
+          <select id="plane" aria-label="Slice plane">
+            <option value="axial">Axial</option>
+            <option value="coronal">Coronal</option>
+            <option value="sagittal">Sagittal</option></select
+          ><span id="position"></span><span id="sliceZoom">100%</span>
+        </nav>
+        <div class="stage" id="slice">
+          <div class="image">
+            <canvas></canvas><svg aria-hidden="true"></svg>
+          </div>
+        </div>
+        <footer>
+          <button id="prev" aria-label="Previous slice">−</button
+          ><input type="range" id="index" min="0" aria-label="Slice" /><button
+            id="next"
+            aria-label="Next slice"
+          >
+            +</button
+          ><output id="counter"></output>
+        </footer>
+      </section>
+      <section>
+        <nav>
+          <select id="mode" aria-label="3D mode">
+            <option value="volume">Volume</option>
+            <option value="mip">MIP</option>
+            <option value="mesh">Surface</option>
+          </select>
+          <select id="preset" aria-label="Camera">
+            <option value="oblique">Oblique</option>
+            <option value="front">Front</option>
+            <option value="back">Back</option>
+            <option value="left">Left</option>
+            <option value="right">Right</option>
+            <option value="top">Top</option>
+            <option value="bottom">Bottom</option>
+            <option value="custom" disabled>Custom</option>
+          </select>
+          <label><input type="checkbox" id="mask" disabled /> Mask</label
+          ><span id="viewZoom">100%</span>
+        </nav>
+        <div class="stage" id="view">
+          <div class="image">
+            <canvas></canvas><svg aria-hidden="true"></svg>
+          </div>
+          <output id="issue"></output>
+        </div>
+        <footer>
+          <label
+            >Threshold
+            <input
+              type="range"
+              id="threshold"
+              min="-1000"
+              max="2000"
+              value="250"
+            /><output id="level">250</output></label
+          ><label><input id="crop" type="checkbox" /> Slice ±10</label>
+        </footer>
+      </section>
+      <section class="extra" hidden>
+        <nav><b id="secondLabel"></b><span id="secondZoom"></span></nav>
+        <div class="stage" id="second">
+          <div class="image">
+            <canvas></canvas><svg aria-hidden="true"></svg>
+          </div>
+        </div>
+      </section>
+      <section class="extra" hidden>
+        <nav><b id="thirdLabel"></b><span id="thirdZoom"></span></nav>
+        <div class="stage" id="third">
+          <div class="image">
+            <canvas></canvas><svg aria-hidden="true"></svg>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="notes">
+      <b>Marks</b>
+      <div id="marks"></div>
+      <button id="clear">Clear marks</button>
+    </div>
+    <div class="help">
+      <span id="status" role="status">Loading…</span
+      ><span
+        >Click 3D to locate · Scroll slices · Drag to orbit · Shift-drag to pan
+        · Ctrl-scroll to zoom · Double-click to reset</span
+      >
+    </div>
+  </main>
+  <script type="module" src="/examples/viewer/viewer.js"></script>
+</html>

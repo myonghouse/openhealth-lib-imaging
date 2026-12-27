@@ -14,6 +14,16 @@ try {
     run({ op: "render", plane: "axial", width: 1000, index: 0 }).length,
     w * h * 4,
   );
+  const swap = { op: "set_segment_plane", series: 0, plane: "axial", index: 80 };
+  const pixels = new Uint8Array(w * h);
+  pixels[88 * w + 112] = 1;
+  const previous = run(swap, pixels);
+  assert.deepEqual(previous, new Uint8Array(w * h));
+  const projection = { op: "render", plane: "mip", size: 512, segmented: true };
+  const foreground = (rgba) => rgba.some((value, i) => i % 4 === 0 && value > 0);
+  assert.ok(foreground(run(projection)));
+  assert.deepEqual(run(swap, previous), pixels);
+  assert.ok(!foreground(run(projection)));
   const packed = run(
     { op: "anatomy" },
     await file("../public/atlas/z-anatomy-musculoskeletal.glb"),

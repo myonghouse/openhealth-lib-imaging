@@ -4,3 +4,6 @@ export * from "./frames.js";
 export * from "./cine.js";
 export * from "./camera.js";
 export * from "./previews.js";
+export * from "./views.js";
+export * from "./editor.js";
+export * from "./navigation.js";

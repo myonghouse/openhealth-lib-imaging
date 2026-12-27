@@ -160,24 +160,13 @@ test("largest-section navigation targets an actual voxel and breaks ties by slic
   });
 });
 
-test("Python adapter reads TypeScript HU requests and returns an aligned binary mask", async () => {
+test("Rust adapter reads TypeScript HU requests and returns an aligned binary mask", async () => {
   const { spawnSync } = await import("node:child_process");
   const request = await writeRequest(p, floatRow);
   const run = spawnSync(
-    "python3",
-    [
-      "-B",
-      "-c",
-      `
-import sys, struct, ohai
-plan, hu = ohai.read_request(sys.stdin.buffer)
-assert struct.unpack_from("<f", hu)[0] == -14.5
-mask = bytearray(18)
-mask[0] = mask[14] = mask[17] = 1
-sys.stdout.buffer.write(ohai.encode_result(plan,mask,[dict(position=[2,1,2],diameter=8.5,score=-0.02)]))
-`,
-    ],
-    { cwd: new URL("../python/", import.meta.url), input: request },
+    "cargo",
+    ["run", "--quiet", "--locked", "--example", "ohai_interop"],
+    { cwd: new URL("../../", import.meta.url), input: request },
   );
   assert.equal(run.status, 0, run.stderr?.toString());
   const result = await readResult(run.stdout, p);

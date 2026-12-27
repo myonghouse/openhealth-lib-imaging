@@ -13,6 +13,10 @@ pub(super) struct Key {
     pub stride: usize,
 }
 impl Key {
+    pub fn uses_segment(&self, index: usize) -> bool {
+        self.segmented && self.series == index
+    }
+
     pub fn from_command(c: &Command, end: usize) -> Result<Self, String> {
         if c.stride > 4 || c.smooth > 5 {
             return Err("range".into());
@@ -101,16 +105,16 @@ impl Mesh {
         if !(64..=1024).contains(&n) {
             return Err("size".into());
         }
-        let mut depth = vec![f32::INFINITY; n * n];
-        let mut out = vec![0; n * n * 4];
+        let count = if c.pick.is_some() { 1 } else { n * n };
+        let mut depth = vec![f32::INFINITY; count];
+        let mut hit = None;
+        let mut out = vec![0; count * 4];
         let size: V3 = std::array::from_fn(|k| s.dims[k] as f32 * s.spacing[k]);
-        let center: V3 = std::array::from_fn(|k| (size[k] - s.spacing[k]) * 0.5);
+        let mut center: V3 = std::array::from_fn(|k| (size[k] - s.spacing[k]) * 0.5);
+        // Match the slab midpoint used by volume and MIP. STL stays in source coordinates.
+        center[2] = (self.key.start + self.key.end) as f32 * 0.5 * s.spacing[2];
         let scale = n as f32 / (dot(size, size).sqrt() * 0.79);
-        let (sin, cos) = c.yaw.to_radians().sin_cos();
-        let (sp, cp) = c.pitch.to_radians().sin_cos();
-        let view = [sin * cp, cos * cp, -sp];
-        let right = [cos, -sin, 0.];
-        let down = cross(view, right);
+        let [view, right, down] = s.view_basis(c);
         let project = |p: V3| {
             let p = sub(p, center);
             [
@@ -138,6 +142,12 @@ impl Mesh {
             let bounds = |i: usize| {
                 p[i].min(q[i]).min(r[i]) as usize..(p[i].max(q[i]).max(r[i]).ceil() as usize).min(n)
             };
+            if let Some([x, y]) = c.pick {
+                if !bounds(0).contains(&x) || !bounds(1).contains(&y) {
+                    continue;
+                }
+            }
+            let bounds = |i| c.pick.map_or_else(|| bounds(i), |p| p[i]..p[i] + 1);
             let norm = normal(face);
             let shade = (0.22
                 + 0.78
@@ -160,11 +170,19 @@ impl Mesh {
                         }
                     }
                     let z = p[2] + u * a[2] + v * b[2];
-                    let idx = y * n + x;
+                    let idx = if c.pick.is_some() { 0 } else { y * n + x };
                     if z >= depth[idx] {
                         continue;
                     }
                     depth[idx] = z;
+                    if c.pick.is_some() {
+                        let voxel: [usize; 3] = std::array::from_fn(|i| {
+                            let mm = w * face[0][i] + u * face[1][i] + v * face[2][i];
+                            ((mm / s.spacing[i]).round() as usize).min(s.dims[i] - 1)
+                        });
+                        hit = Some(voxel);
+                        continue;
+                    }
                     let g = if c.wire && u.min(v).min(w) > 0.095 {
                         shade * 0.28
                     } else {
@@ -178,6 +196,9 @@ impl Mesh {
                     ]);
                 }
             }
+        }
+        if c.pick.is_some() {
+            return Ok(json!(hit).to_string().into_bytes());
         }
         Ok(out)
     }

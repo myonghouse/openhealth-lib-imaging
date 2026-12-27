@@ -273,6 +273,7 @@ impl Series {
             upper: 1.5,
             width: 2.,
             center: 1.,
+            patient_orientation: c.patient_orientation,
             yaw: c.yaw,
             pitch: c.pitch,
             opacity: 1.,

@@ -69,6 +69,7 @@ export type Mark = {
   label: string;
 };
 export type Options = {
+  patientOrientation?: boolean;
   color_adjust?: Triple;
   peer?: number;
   blend?: number;

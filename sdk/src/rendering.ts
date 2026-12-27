@@ -58,6 +58,9 @@ export function renderCommand(
   }
   const view = {
     ...source,
+    // A projection depends on the slab and camera, never the selected 2D slice.
+    index: 0,
+    patient_orientation: opts.patientOrientation,
     size,
     yaw: camera[0],
     pitch: camera[1],

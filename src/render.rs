@@ -120,13 +120,41 @@ impl Series {
         Ok(bytes)
     }
 
-    fn gradient(&self, p: [usize; 3]) -> V3 {
+    // The source grid stays unchanged for editing, measurements and export.
+    // Optionally express the same camera in DICOM patient coordinates (LPS).
+    pub(super) fn view_basis(&self, c: &Command) -> [V3; 3] {
+        let (sin, cos) = (c.yaw % 360.).to_radians().sin_cos();
+        let (sp, cp) = (c.pitch % 360.).to_radians().sin_cos();
+        let forward = [sin * cp, cos * cp, -sp];
+        let right = [cos, -sin, 0.];
+        let down = cross(forward, right);
+        let basis = [forward, right, down];
+        if !c.patient_orientation {
+            return basis;
+        }
+        let unit = |v: V3| {
+            let length = dot(v, v).sqrt();
+            v.map(|x| x / length)
+        };
+        let x = unit(self.axes[0]);
+        let z = unit(self.axes[2]);
+        let y = cross(z, x);
+        basis.map(|v| [dot(v, x), dot(v, y), dot(v, z)])
+    }
+
+    fn gradient(&self, p: [usize; 3], start: usize, end: usize) -> V3 {
         let mut n: V3 = std::array::from_fn(|axis| {
             let mut a = p;
             let mut b = p;
-            a[axis] = a[axis].saturating_sub(2);
-            b[axis] = (b[axis] + 2).min(self.dims[axis] - 1);
-            (self.at(a[0], a[1], a[2]) - self.at(b[0], b[1], b[2])) / self.spacing[axis]
+            let (low, high) = if axis == 2 {
+                (start, end)
+            } else {
+                (0, self.dims[axis] - 1)
+            };
+            a[axis] = a[axis].saturating_sub(2).max(low);
+            b[axis] = (b[axis] + 2).min(high);
+            let distance = (b[axis] - a[axis]).max(1) as f32 * self.spacing[axis];
+            (self.at(a[0], a[1], a[2]) - self.at(b[0], b[1], b[2])) / distance
         });
         let len = dot(n, n).sqrt().max(0.0001);
         for v in &mut n {
@@ -135,17 +163,111 @@ impl Series {
         n
     }
 
+    fn mip_color(&self, peak: f32, c: &Command) -> [u8; 4] {
+        let g = self.shade(peak, c);
+        let [r, g, b] = if c.hot {
+            fusion::hot(g as f32 / 255.)
+        } else {
+            [g; 3]
+        };
+        [r, g, b, 255]
+    }
+
+    // On principal views adjacent pixels frequently map to the same ray.
+    // Visit each source voxel on that ray once, even for very thin slices.
+    fn principal_mip(&self, c: &Command, end: usize, scale: f32, right: V3, down: V3) -> Vec<u8> {
+        let axis = |d: V3| d.iter().position(|v| v.abs() > 0.5).unwrap();
+        let (u, v) = (axis(right), axis(down));
+        let a = 3 - u - v;
+        let low = [0, 0, c.start];
+        let high = [self.dims[0], self.dims[1], end + 1];
+        let coordinate = |i: usize, k: usize, sign: f32| {
+            let offset = (i as f32 + 0.5 - c.size as f32 * 0.5) * scale;
+            let p = (low[k] + high[k]) as f32 * 0.5 + sign.signum() * offset / self.spacing[k];
+            (p >= low[k] as f32 && p < high[k] as f32).then_some(p as usize)
+        };
+        if let Some([x, y]) = c.pick {
+            let (Some(col), Some(row)) = (coordinate(x, u, right[u]), coordinate(y, v, down[v]))
+            else {
+                return b"null".to_vec();
+            };
+            let mut p = [0; 3];
+            p[u] = col;
+            p[v] = row;
+            let mut peak = f32::NEG_INFINITY;
+            let mut hit = None;
+            let positive = cross(right, down)[a] > 0.;
+            for k in low[a]..high[a] {
+                p[a] = if positive {
+                    k
+                } else {
+                    high[a] - 1 - (k - low[a])
+                };
+                let value = self.at(p[0], p[1], p[2]);
+                if value > peak && (!c.segmented || value > 0.) {
+                    peak = value;
+                    hit = Some(p);
+                }
+            }
+            return json!(hit).to_string().into_bytes();
+        }
+        let columns: Vec<_> = (0..c.size).map(|i| coordinate(i, u, right[u])).collect();
+        let mut out = vec![0; c.size * c.size * 4];
+        let mut last_row = None;
+        let mut p = [0; 3];
+        let stride = c.size * 4;
+        for y in 0..c.size {
+            let Some(row) = coordinate(y, v, down[v]) else {
+                continue;
+            };
+            let base = y * stride;
+            if last_row == Some(row) {
+                out.copy_within(base - stride..base, base);
+                continue;
+            }
+            last_row = Some(row);
+            p[v] = row;
+            let mut last_col = None;
+            let mut color = [0; 4];
+            for (x, &column) in columns.iter().enumerate() {
+                let Some(col) = column else { continue };
+                if last_col != Some(col) {
+                    p[u] = col;
+                    let mut peak = f32::NEG_INFINITY;
+                    for k in low[a]..high[a] {
+                        p[a] = k;
+                        peak = peak.max(self.at(p[0], p[1], p[2]));
+                    }
+                    color = self.mip_color(peak, c);
+                    last_col = Some(col);
+                }
+                let i = base + x * 4;
+                out[i..i + 4].copy_from_slice(&color);
+            }
+        }
+        out
+    }
+
     // Orthographic rays in physical space. Clip to the selected slab before sampling.
     fn project(&self, c: &Command, end: usize) -> Vec<u8> {
-        let mut out = vec![0; c.size * c.size * 4];
         let [dx, dy, dz]: V3 = std::array::from_fn(|k| self.dims[k] as f32 * self.spacing[k]);
         let span = (dx * dx + dy * dy + dz * dz).sqrt();
         let scale = span * 0.79 / c.size as f32;
-        let (sin, cos) = c.yaw.to_radians().sin_cos();
-        let (sp, cp) = c.pitch.to_radians().sin_cos();
-        let forward = [sin * cp, cos * cp, -sp];
-        let right = [cos, -sin, 0.];
-        let down = cross(forward, right);
+        let [forward, right, down] = self.view_basis(c);
+        let aligned = |d: V3| d.iter().filter(|x| x.abs() > 1e-6).count() == 1;
+        if c.plane == "mip" && aligned(right) && aligned(down) {
+            return self.principal_mip(c, end, scale, right, down);
+        }
+        let base = c.pick.map_or(0, |[x, y]| y * c.size + x);
+        let mut out = vec![
+            0;
+            if c.pick.is_some() {
+                4
+            } else {
+                c.size * c.size * 4
+            }
+        ];
+        let mut hit = None;
         let dir: V3 = std::array::from_fn(|k| forward[k] / self.spacing[k]);
         let low = [0., 0., c.start as f32];
         let high = [self.dims[0] as f32, self.dims[1] as f32, (end + 1) as f32];
@@ -159,6 +281,7 @@ impl Series {
         };
         let last = [self.dims[0] - 1, self.dims[1] - 1, end];
         for (idx, rgba) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let idx = base + idx;
             let u = ((idx % c.size) as f32 + 0.5 - c.size as f32 * 0.5) * scale;
             let v = ((idx / c.size) as f32 + 0.5 - c.size as f32 * 0.5) * scale;
             let origin: V3 = std::array::from_fn(|k| {
@@ -188,13 +311,19 @@ impl Series {
                 });
                 let value = self.at(p[0], p[1], p[2]);
                 if mip {
+                    if c.pick.is_some() && value > peak && (!c.segmented || value > 0.) {
+                        hit = Some(p);
+                    }
                     peak = peak.max(value);
-                    if peak >= saturated {
+                    if c.pick.is_none() && peak >= saturated {
                         break;
                     }
                 } else if value >= c.threshold && value <= c.upper {
+                    if c.pick.is_some() {
+                        return json!(p).to_string().into_bytes();
+                    }
                     if !inside {
-                        let normal = self.gradient(p);
+                        let normal = self.gradient(p, c.start, end);
                         let diffuse = (-dot(normal, forward) * 0.8
                             - dot(normal, down) * 0.45
                             - dot(normal, right) * 0.27)
@@ -218,13 +347,7 @@ impl Series {
                 t = next;
             }
             if mip && peak.is_finite() {
-                let g = self.shade(peak, c);
-                if c.hot {
-                    let [r, g, b] = fusion::hot(g as f32 / 255.);
-                    *rgba = [r, g, b, 255];
-                } else {
-                    *rgba = [g, g, g, 255];
-                }
+                *rgba = self.mip_color(peak, c);
             } else if alpha > 0. {
                 rgba.copy_from_slice(&[
                     (light * 255.) as u8,
@@ -233,6 +356,9 @@ impl Series {
                     255,
                 ]);
             }
+        }
+        if c.pick.is_some() {
+            return json!(hit).to_string().into_bytes();
         }
         out
     }

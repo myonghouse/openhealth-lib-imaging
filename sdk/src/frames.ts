@@ -14,6 +14,11 @@ type Command = {
   mask?: boolean;
   projection?: string;
   radius?: number;
+  start?: number;
+  end?: number;
+  threshold?: number;
+  upper?: number;
+  patient_orientation?: boolean;
 };
 type Job = {
   source: PixelSource;
@@ -38,7 +43,20 @@ function compatible(a: Job, b: Job) {
     x.revision === y.revision &&
     x.mask === y.mask &&
     x.projection === y.projection &&
+    x.patient_orientation === y.patient_orientation &&
+    x.start === y.start &&
+    x.end === y.end &&
+    x.threshold === y.threshold &&
+    x.upper === y.upper &&
     x.radius === y.radius
+  );
+}
+function identical(a: Job, b: Job) {
+  return (
+    a.source === b.source &&
+    a.key === b.key &&
+    a.width === b.width &&
+    a.height === b.height
   );
 }
 export function frameReady(
@@ -86,7 +104,10 @@ export class FrameRenderer {
     try {
       const bytes = await job.source.request(job.command);
       const latest = this.latest;
-      if (!latest || (latest !== job && !compatible(job, latest))) return;
+      if (!latest || (!identical(job, latest) && !compatible(job, latest)))
+        return;
+      // A → B → A while the first request is pending needs just one draw.
+      if (identical(job, latest)) job = latest;
       paintPixels(c, bytes, job.width, job.height);
       this.painted = job;
       c.style.visibility = "visible";

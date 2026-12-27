@@ -127,3 +127,24 @@ extension ImagingTests {
         } catch ImagingError.response(let code) { XCTAssertEqual(code, "mask") }
     }
 }
+
+extension ImagingTests {
+    func testReversibleMaskPlane() async throws {
+        let session = try ImagingSession()
+        _ = try await session.execute(#"{"op":"demo"}"#)
+        var pixels = try await session.segmentationPlane(series: 0, plane: .coronal, index: 17)
+        XCTAssertEqual(pixels.count, 224 * 160)
+        pixels[224 + 9] = 1
+        let old = try await session.replaceSegmentationPlane(pixels, series: 0, plane: .coronal, index: 17)
+        XCTAssertEqual(old, Data(repeating: 0, count: pixels.count))
+        let axial = try await session.segmentationPlane(series: 0, plane: .axial, index: 158)
+        XCTAssertEqual(axial[17 * 224 + 9], 1)
+        let undo = try await session.replaceSegmentationPlane(old, series: 0, plane: .coronal, index: 17)
+        XCTAssertEqual(undo, pixels)
+        let center = [9, 17, 158]
+        let delta = try await session.brushSegmentation(series: 0, voxel: center, radiusMM: 1.6)
+        XCTAssertEqual(delta, Data(repeating: 0, count: 5))
+        let redo = try await session.brushSegmentation(series: 0, voxel: center, radiusMM: 1.6, restore: delta)
+        XCTAssertEqual(redo, Data(repeating: 1, count: 5))
+    }
+}

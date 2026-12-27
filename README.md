@@ -9,12 +9,12 @@ A standalone DICOM and 3D visualization library shared by [OpenHealth Web](https
 | Rust | [Imaging session](src/lib.rs) and [integration tests](tests/clinical.rs) |
 | WebAssembly | [Minimal CT rendering and atlas example](scripts/test-wasm.mjs) |
 | TypeScript | [DICOM, anatomy and analysis modules](sdk/README.md) |
-| Python | [OHAI v1 protocol](sdk/OHAI.md) and [offline adapter](sdk/python/ohai.py) |
+| Rust adapter | [OHAI v1 protocol](sdk/OHAI.md) and [offline adapter](src/ohai.rs) |
 | Swift and C | [ImagingSession](apple/Sources/OpenHealthImaging/ImagingSession.swift) and [C header](apple/include/OpenHealthImaging.h) |
 
 ## Build and test
 
-Use Rust stable, wasm-pack, Node 24 with npm and Python 3.9 or later.
+Use Rust stable, wasm-pack and Node 24 with npm.
 
 ```sh
 cargo test --locked
@@ -26,7 +26,15 @@ npm test --prefix sdk
 npm pack ./sdk
 ```
 
-Install the resulting tarball in a JavaScript client. Load the WASM module once per worker and keep one serial owner per imaging session. The TypeScript package contains the presentation modules and Python adapter. The WASM binary and atlas are separate resources.
+Install the resulting tarball in a JavaScript client. Load the WASM module once per worker and keep one serial owner per imaging session. The TypeScript package contains the presentation modules and OHAI specification. The WASM binary and atlas are separate resources.
+
+## Local DICOM viewer
+
+After the WASM and SDK builds above, run `node scripts/build-viewer.mjs` and open `dist/ImagingViewer.html` in Chrome. The file embeds the engine and starts on a synthetic CT. For development, `cargo run --locked --manifest-path native/workbench/Cargo.toml -- serve .` serves the example and built modules on loopback.
+
+Open DICOM files and choose a series. Use MPR to synchronize the three orthogonal slices with the 3D view. Cine playback supports 0.25–4×. Use Metadata to inspect or edit a separate DICOM instance. See [workflow coverage](examples/viewer/FEATURES.md) and [batch tools](sdk/README.md#rust-batch-and-archive-tools). Click a slice or a 3D projection to locate a voxel. Scroll through slices, drag to orbit, Shift-drag to pan and Ctrl-scroll to zoom at the pointer. The 3D camera follows the source grid. A mark in the list returns to its slice. The ruler measures the distance between two voxel centers. The 3D brush and eraser apply one sphere per click. Toggle Mask to inspect the segmentation and use Undo or Redo for brush history.
+
+The example keeps edits and marks in memory. Reloading or switching studies discards them. It never writes to the source files. Locations on a MIP refer to the maximum along a ray and can differ from a visible surface. Projected marks remain visible through overlapping structures.
 
 ## Apple
 

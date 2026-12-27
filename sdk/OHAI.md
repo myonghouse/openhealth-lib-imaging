@@ -8,7 +8,7 @@ This project-specific format exchanges numeric research inputs and binary masks.
 
 1. Open a supported CT stack in the viewer. Expand **Local ONNX analysis**, choose lung, liver or nodule, set the slice interval and position the crosshair. The file controls require a secure browser context such as HTTPS or localhost.
 2. Choose **Export AI request**. The download is `openhealth-request.ohai`. Send it only to the intended local processing tool. Selecting this action does not run inference.
-3. A processor reads the selected HU frames and writes `openhealth-result.ohai` with the same geometry and a binary mask. The Python adapter below accepts bytes covering only the requested interval. The TypeScript adapter accepts the full grid with zeros elsewhere.
+3. A processor reads the selected HU frames and writes `openhealth-result.ohai` with the same geometry and a binary mask. The Rust adapter below accepts bytes covering only the requested interval. The TypeScript adapter accepts the full grid with zeros elsewhere.
 4. Open the original series and choose **Import AI result**. A valid result replaces the mask for that series and restores its analysis task and slice interval. The viewer validates the series fingerprint and grid. It does not require a pending job, so a matching result can be reopened in a later session. Check its source and interval before use.
 5. Select **Largest mask slice** to focus an occupied voxel, or **3D mask surface** to inspect the surface. Mark a candidate explicitly for manual review. Export the result before clearing or closing the study. The same export is available for supported local ONNX results.
 
@@ -61,20 +61,20 @@ export async function processFile(
 }
 ```
 
-## Python integration
+## Rust integration
 
-Use [ohai.py](python/ohai.py) with Python 3.9 or later. The caller supplies its own inference function. No model is bundled.
+Use [the Rust adapter](../src/ohai.rs) with your own inference function. See [the binary interoperability fixture](../examples/ohai_interop.rs) for candidates.
 
-```python
-from ohai import read_request, encode_result
+```rust
+use openhealth_imaging::ohai::{read_request, encode_result, Plan};
 
-def process_file(source, destination, infer):
-    plan, hu = read_request(source)
-    width, height, _ = plan["dims"]
-    shape = (plan["end"] - plan["start"] + 1, height, width)
-    # hu is a memoryview of little-endian float32 values, X varies fastest.
-    mask = infer(hu, shape)
-    destination.write(encode_result(plan, bytes(mask)))
+fn process_file(source: impl std::io::Read, infer: impl FnOnce(&Plan, Vec<f32>) -> Vec<u8>)
+    -> Result<Vec<u8>, &'static str>
+{
+    let request = read_request(source)?;
+    let mask = infer(&request.plan, request.hu().collect());
+    encode_result(&request.plan, &mask, &[])
+}
 ```
 
 Read and write files in binary mode. A processor that resamples or crops data must map its output back onto the source grid. The viewer cannot detect a mislabeled mask whose metadata matches the original series.

@@ -9,7 +9,9 @@ pub mod ffi;
 mod fusion;
 mod lut;
 mod mesh;
+mod metadata;
 mod modality;
+pub mod ohai;
 mod phantom;
 mod render;
 mod review;
@@ -93,36 +95,43 @@ impl Series {
             self.slices.sort_by_key(|s| s.instance);
             return;
         }
-        if self.multi {
-            let mut projected: Vec<_> = self
-                .slices
-                .iter()
-                .map(|f| dot(f.origin.unwrap(), n))
-                .collect();
-            projected.sort_by(f32::total_cmp);
-            // Repeated positions can be different phases. Do not interleave time frames.
-            if projected.windows(2).any(|p| p[1] - p[0] < 0.001) {
-                return;
-            }
+        let compare =
+            |a: &Slice, b: &Slice| dot(a.origin.unwrap(), n).total_cmp(&dot(b.origin.unwrap(), n));
+        // Multiframe images may contain time phases. Reorder only after
+        // confirming a spatial stack, or the frame timing no longer matches.
+        if !self.multi {
+            self.slices.sort_by(compare);
         }
-        self.slices
-            .sort_by(|a, b| dot(a.origin.unwrap(), n).total_cmp(&dot(b.origin.unwrap(), n)));
         if !self.calibrated || self.slices.len() < 2 || self.slices[0].rgb.is_some() {
             return;
         }
-        let delta = |a: &Slice, b: &Slice| -> V3 {
-            std::array::from_fn(|i| b.origin.unwrap()[i] - a.origin.unwrap()[i])
-        };
-        let dz = dot(n, delta(&self.slices[0], &self.slices[1]));
+        let mut ordered: Vec<_> = self.slices.iter().collect();
+        if self.multi {
+            ordered.sort_by(|a, b| compare(a, b));
+        }
+        let first = ordered[0].origin.unwrap();
+        let offset = |s: &Slice| -> V3 { std::array::from_fn(|i| s.origin.unwrap()[i] - first[i]) };
+        let dz = dot(n, offset(ordered[ordered.len() - 1])) / (ordered.len() - 1) as f32;
+        let tolerance = 0.01_f32.max(dz * 0.01);
+        let mut last = 0.;
+        // Local step tolerances alone can accumulate into a displaced volume.
         if dz > 0.001
             && dz < 1000.
-            && self.slices.windows(2).all(|s| {
-                let d = delta(&s[0], &s[1]);
-                (dot(n, d) - dz).abs() <= 0.01_f32.max(dz * 0.01)
+            && ordered.iter().enumerate().skip(1).all(|(i, s)| {
+                let d = offset(s);
+                let z = dot(n, d);
+                let step = z - last;
+                last = z;
+                step > 0.001
+                    && (step - dz).abs() <= tolerance
+                    && (z - i as f32 * dz).abs() <= tolerance
                     && dot(d, self.axes[0]).abs() < 0.02
                     && dot(d, self.axes[1]).abs() < 0.02
             })
         {
+            if self.multi {
+                self.slices.sort_by(compare);
+            }
             self.spacing[2] = dz;
             self.stack = true;
         }
@@ -252,6 +261,7 @@ impl Stats {
 #[serde(default)]
 struct Command {
     op: String,
+    edits: Vec<metadata::Edit>,
     region: Option<review::Region>,
     segmented: bool,
     voi: Option<modality::Voi>,
@@ -261,6 +271,9 @@ struct Command {
     ceiling: f32,
     hot: bool,
     radius: usize,
+    voxel: Option<[usize; 3]>,
+    radius_mm: f32,
+    erase: bool,
     projection: String,
     sharpen: f32,
     expected: Option<[String; 3]>,
@@ -271,6 +284,9 @@ struct Command {
     width: f32,
     invert: bool,
     color_adjust: Option<[f32; 3]>,
+    #[serde(skip)]
+    pick: Option<[usize; 2]>,
+    patient_orientation: bool,
     yaw: f32,
     pitch: f32,
     size: usize,
@@ -309,6 +325,8 @@ impl Imaging {
     pub fn execute(&mut self, command: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
         let mut cmd: Command = serde_json::from_str(command).map_err(|_| "command")?;
         let value = match cmd.op.as_str() {
+            "metadata" => return metadata::execute(bytes, None),
+            "metadata_export" => return metadata::execute(bytes, Some(&cmd.edits)),
             "anatomy" => return anatomy::assemble(bytes),
             "clear" => {
                 *self = Self::default();
@@ -367,6 +385,22 @@ impl Imaging {
                         Err("video".into())
                     };
                 }
+                if cmd.op == "pick" {
+                    let &[[x, y]] = cmd.points.as_slice() else {
+                        return Err("point".into());
+                    };
+                    if !matches!(cmd.plane.as_str(), "volume" | "mesh" | "mip")
+                        || !(64..=1024).contains(&cmd.size)
+                        || x < 0.
+                        || y < 0.
+                        || x >= cmd.size as f32
+                        || y >= cmd.size as f32
+                    {
+                        return Err("point".into());
+                    }
+                    cmd.pick = Some([x as usize, y as usize]);
+                    cmd.op = "render".into();
+                }
                 cmd.voi.get_or_insert_with(|| s.voi());
                 if cmd.voi == Some(modality::Voi::Table) && s.study.voi_lut.is_none() {
                     return Err("lut".into());
@@ -418,13 +452,19 @@ impl Imaging {
                     let slice = s.slices.get(cmd.index).ok_or("slice")?;
                     return Ok(slice.pixels.iter().flat_map(|v| v.to_le_bytes()).collect());
                 }
+                if cmd.op == "segment_brush" {
+                    return self.segment_brush(&cmd, bytes);
+                }
+                if matches!(cmd.op.as_str(), "segment_plane" | "set_segment_plane") {
+                    return self.segment_plane(&cmd, bytes);
+                }
                 if cmd.op == "segment" {
                     self.store_segment(cmd.series, bytes)?;
                     return Ok(b"null".to_vec());
                 }
                 if cmd.op == "clear_segment" {
                     self.derived.remove(&cmd.series);
-                    self.mesh = None;
+                    self.invalidate_segment_mesh(cmd.series);
                     return Ok(b"null".to_vec());
                 }
                 let derived = if cmd.segmented || cmd.op == "segment_bytes" {
@@ -448,6 +488,8 @@ impl Imaging {
                 }
                 let s =
                     if let Some(mask) = derived.filter(|_| cmd.op == "stl" || cmd.op == "render") {
+                        // A source-image LUT or sigmoid has no meaning for a binary mask.
+                        cmd.voi = Some(modality::Voi::Linear);
                         cmd.threshold = 0.5;
                         cmd.upper = 1.5;
                         cmd.center = 1.;

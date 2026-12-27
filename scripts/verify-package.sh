@@ -14,4 +14,3 @@ assert.equal(protocol, "openhealth.dicom.ai/1");
 assert.deepEqual(orbit([170, 0], 20), [-170, 0]);
 assert.equal(initial.cut, 100);
 JS
-PYTHONPATH=node_modules/@openhealth/imaging/python python3 -B -c 'import ohai; assert ohai._PROTOCOL == "openhealth.dicom.ai/1"'
