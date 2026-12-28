@@ -166,13 +166,8 @@ impl Series {
         let mask = region.map(|r| r.raster(self.dims)).transpose()?;
         let (mean, sd) = if let Some(m) = mask.as_ref().filter(|_| c.mode == "deviation") {
             let (stats, _) = m.stats(self, c.index, c);
-            let mean = stats.sum / stats.n as f64;
-            (
-                mean as f32,
-                (stats.squares / stats.n as f64 - mean * mean)
-                    .max(0.)
-                    .sqrt() as f32,
-            )
+            let (mean, sd) = stats.moments();
+            (mean as f32, sd as f32)
         } else {
             (0., 0.)
         };

@@ -1,5 +1,7 @@
 //! Local DICOM workstation. HTTP, the DOM and persistence stay outside this crate.
 mod analysis;
+mod statistics;
+use statistics::Stats;
 mod anatomy;
 mod cine;
 mod compressed;
@@ -226,34 +228,6 @@ impl Series {
             }
         }
         Ok(result)
-    }
-}
-
-#[derive(Default)]
-struct Stats {
-    n: usize,
-    sum: f64,
-    min: f32,
-    max: f32,
-    squares: f64,
-    bins: [usize; 7],
-}
-impl Stats {
-    fn add(&mut self, v: f32) {
-        if self.n == 0 {
-            self.min = v;
-            self.max = v;
-        }
-        self.n += 1;
-        self.sum += v as f64;
-        self.squares += (v as f64).powi(2);
-        self.min = self.min.min(v);
-        self.max = self.max.max(v);
-        self.bins[[-1000., -500., -100., 100., 300., 1000.].partition_point(|x| *x <= v)] += 1;
-    }
-    fn result(&self) -> Value {
-        let mean = self.sum / self.n.max(1) as f64;
-        json!({"count":self.n,"min":self.min,"max":self.max,"mean":mean,"sd":(self.squares/self.n.max(1) as f64-mean*mean).max(0.).sqrt(),"bins":self.bins})
     }
 }
 
