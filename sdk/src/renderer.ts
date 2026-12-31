@@ -171,6 +171,8 @@ export function renderer(canvas: HTMLCanvasElement, data: Uint8Array) {
 
     const rgba = new Uint8Array(256 * 16 * 4);
     const colors = palette.map((c) => parseInt(c.slice(1), 16));
+    const equal = (a: number[], b: number[]) =>
+      a.length === b.length && a.every((value, i) => value === b[i]);
     let cached: View | undefined;
     const opaque: { first: number; count: number }[] = [];
     const transparent: { part: Part; depth: number }[] = [];
@@ -179,8 +181,8 @@ export function renderer(canvas: HTMLCanvasElement, data: Uint8Array) {
     function update(view: View) {
       if (
         cached &&
-        cached.opacity === view.opacity &&
-        cached.hidden === view.hidden &&
+        equal(cached.opacity, view.opacity) &&
+        equal(cached.hidden, view.hidden) &&
         cached.solo === view.solo &&
         cached.selected === view.selected &&
         cached.activation === view.activation
@@ -220,7 +222,7 @@ export function renderer(canvas: HTMLCanvasElement, data: Uint8Array) {
         gl.UNSIGNED_BYTE,
         rgba,
       );
-      cached = view;
+      cached = { ...view, opacity: view.opacity.slice(), hidden: view.hidden.slice() };
     }
     function draw(view: View, pick?: number[]) {
       const { width: w, height: h } = canvas;

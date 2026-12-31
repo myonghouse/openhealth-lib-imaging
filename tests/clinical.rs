@@ -10,7 +10,7 @@ fn element((g, e): (u16, u16), vr: &str, mut data: Vec<u8>) -> Vec<u8> {
     let mut b = g.to_le_bytes().to_vec();
     b.extend(e.to_le_bytes());
     b.extend(vr.as_bytes());
-    if matches!(vr, "OB" | "OW") {
+    if matches!(vr, "OB" | "OW" | "OF" | "OD") {
         b.extend([0, 0]);
         b.extend((data.len() as u32).to_le_bytes());
     } else {
@@ -821,4 +821,261 @@ fn nested_metadata_edit_targets_only_the_selected_item() {
         .unwrap();
     assert_eq!(sequence["items"][0][0]["value"], "Example");
     assert_eq!(sequence["items"][1][0]["value"], "Corrected");
+}
+
+#[test]
+fn header_handles_truncated_pixels_and_vendor_charsets() {
+    for (label, raw, expected) in [
+        ("CP949", vec![0xb0, 0xa1], "가"),
+        ("EUC-KR", vec![0xb0, 0xa1], "가"),
+        ("SHIFT JIS", vec![0x82, 0xa0], "あ"),
+        ("LATIN 1", vec![0xe9, b' '], "é"),
+    ] {
+        let mut file = ct(0, "xx");
+        let offset = 144 + u32::from_le_bytes(file[140..144].try_into().unwrap()) as usize;
+        let id = file
+            .windows(8)
+            .position(|s| s == b"\x10\0\x20\0LO\x02\0")
+            .unwrap()
+            + 8;
+        file[id..id + 2].copy_from_slice(&raw);
+        file.splice(
+            offset..offset,
+            element((8, 5), "CS", label.as_bytes().to_vec()),
+        );
+        let mut engine = Imaging::new();
+        let read = |engine: &mut Imaging, op: &str, data: &[u8]| {
+            String::from_utf8(engine.execute(&json!({"op":op}).to_string(), data).unwrap()).unwrap()
+        };
+        assert!(
+            read(&mut engine, "metadata", &file).contains(expected),
+            "{label}"
+        );
+        file.truncate(file.len() - 2);
+        assert!(
+            read(&mut engine, "header", &file).contains(expected),
+            "{label}"
+        );
+    }
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(data).unwrap();
+    gz.finish().unwrap()
+}
+fn package(entries: &[&[u8]]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (i, b) in entries.iter().enumerate() {
+        zip.start_file(format!("nested/{i}"), SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+#[test]
+fn compressed_inputs_and_original_export() {
+    let original = ct(1, "private-id");
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(original.len() as u64);
+    h.set_mode(0o600);
+    h.set_cksum();
+    tar.append_data(&mut h, "no-extension", &original[..])
+        .unwrap();
+    let tar = tar.into_inner().unwrap();
+    let mut writer = sevenz_rust2::ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    writer
+        .push_archive_entry(
+            sevenz_rust2::ArchiveEntry::new_file("scan"),
+            Some(&original[..]),
+        )
+        .unwrap();
+    let seven = writer.finish().unwrap().into_inner();
+    let mut xz =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    xz.write_all(&tar).unwrap();
+    let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(&tar).unwrap();
+    for input in [
+        xz.finish().unwrap(),
+        bz.finish().unwrap(),
+        gzip(&original),
+        gzip(&tar),
+        tar,
+        seven,
+        package(&[&gzip(&original)]),
+    ] {
+        let mut s = Imaging::new();
+        add(&mut s, &input);
+        assert_eq!(
+            get(&mut s, json!({"op":"catalog"}))["series"][0]["dims"][2],
+            1
+        );
+        let pgm = s.execute(r#"{"op":"export_pgm"}"#, &[]).unwrap();
+        assert!(pgm.starts_with(b"P5\n"));
+        let pixels = s.execute(r#"{"op":"export_pixels"}"#, &[]).unwrap();
+        assert!(!pixels.is_empty());
+        let data = s.execute(r#"{"op":"export_zip"}"#, &input).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&data)).unwrap();
+        assert_eq!(zip.len(), 2);
+        let mut restored = Vec::new();
+        use std::io::Read;
+        let mut entry = zip.by_index(0).unwrap();
+        assert!(entry.name().starts_with("Study-0001/Series-0001/"));
+        entry.read_to_end(&mut restored).unwrap();
+        assert_eq!(restored, original);
+        drop(entry);
+        let mut manifest = String::new();
+        zip.by_name("manifest.json")
+            .unwrap()
+            .read_to_string(&mut manifest)
+            .unwrap();
+        assert!(!manifest.contains("private-id"));
+        let mut reopened = Imaging::new();
+        add(&mut reopened, &data);
+        assert_eq!(
+            get(&mut reopened, json!({"op":"catalog"}))["series"][0]["dims"][2],
+            1
+        );
+    }
+}
+#[test]
+fn failed_nested_archive_rolls_back() {
+    let mut s = Imaging::new();
+    add(&mut s, &ct(0, "a"));
+    let broken = package(&[&ct(1, "a"), b"\x1f\x8bcorrupt"]);
+    assert!(s.execute(r#"{"op":"add"}"#, &broken).is_err());
+    let mut deep = ct(1, "a");
+    for _ in 0..5 {
+        deep = gzip(&deep)
+    }
+    assert!(s.execute(r#"{"op":"add"}"#, &deep).is_err());
+    assert_eq!(
+        get(&mut s, json!({"op":"catalog"}))["series"][0]["dims"][2],
+        1
+    );
+}
+
+#[test]
+fn network_dataset_document_and_multi_export() {
+    let mut engine = Imaging::new();
+    let mut original = ct(1, "local");
+    let start = 144 + u32::from_le_bytes(original[140..144].try_into().unwrap()) as usize;
+    add(&mut engine, &original[start..]);
+    assert_eq!(
+        get(&mut engine, json!({"op":"catalog"}))["series"][0]["dims"][2],
+        1
+    );
+    engine.execute(r#"{"op":"export_begin"}"#, &[]).unwrap();
+    for _ in 0..2 {
+        engine.execute(r#"{"op":"export_add"}"#, &original).unwrap();
+    }
+    let zip = engine.execute(r#"{"op":"export_finish"}"#, &[]).unwrap();
+    let files = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    assert_eq!(files.len(), 3);
+    assert_ne!(files.file_names().next(), files.file_names().nth(1));
+    original.truncate(original.len() - 30);
+    original.extend(element((0x42, 0x11), "OB", b"%PDF-1.7".to_vec()));
+    original.extend(element((0x42, 0x12), "LO", b"application/pdf".to_vec()));
+    assert_eq!(
+        engine
+            .execute(r#"{"op":"document_pdf"}"#, &original)
+            .unwrap(),
+        b"%PDF-1.7"
+    );
+}
+
+#[test]
+fn floating_point_pixels_preserve_fractions() {
+    for bits in [32, 64] {
+        let mut file = ct(1, "local");
+        file.truncate(file.len() - 30);
+        let at = file
+            .windows(8)
+            .position(|b| b == b"\x28\0\0\x01US\x02\0")
+            .unwrap();
+        file[at + 8] = bits;
+        let (tag, vr, data) = if bits == 32 {
+            (8, "OF", 1.25f32.to_le_bytes().repeat(9))
+        } else {
+            (9, "OD", 1.25f64.to_le_bytes().repeat(9))
+        };
+        file.extend(element((0x7fe0, tag), vr, data));
+        let mut engine = Imaging::new();
+        add(&mut engine, &file);
+        get(&mut engine, json!({"op":"catalog"}));
+        assert_eq!(
+            engine.execute(r#"{"op":"export_pixels"}"#, &[]).unwrap(),
+            b"-7.5 -7.5 -7.5\n".repeat(3)
+        );
+    }
+}
+
+#[test]
+fn folder_index_and_raw_are_local_and_exact() {
+    let file = ct(1, "not-for-index");
+    let mut engine = Imaging::new();
+    let index = engine.execute(r#"{"op":"folder_info"}"#, &file).unwrap();
+    let info: Value = serde_json::from_slice(&index).unwrap();
+    assert_eq!(info["dims"], json!([3, 3, 1]));
+    assert_eq!(info["key"].as_str().unwrap().len(), 64);
+    assert!(!info.to_string().contains("not-for-index"));
+    add(&mut engine, &file);
+    get(&mut engine, json!({"op":"catalog"}));
+    let bytes = engine.execute(r#"{"op":"export_raw"}"#, &[]).unwrap();
+    assert_eq!(bytes.len(), 36);
+    assert_eq!(&bytes[16..20], &190f32.to_le_bytes());
+    assert!(engine
+        .execute(r#"{"op":"export_raw","index":1}"#, &[])
+        .is_err());
+}
+
+#[test]
+fn reject_invalid_frame_count_before_indexing_or_decoding() {
+    for bad in ["-1", "0", "oops", "18446744073709551616"] {
+        let mut data = ct(0, "local");
+        let at = data.len() - 30;
+        data.splice(at..at, element((0x28, 8), "IS", bad.as_bytes().to_vec()));
+        for op in ["folder_info", "add"] {
+            assert_eq!(
+                Imaging::new()
+                    .execute(&json!({"op":op}).to_string(), &data)
+                    .unwrap_err(),
+                "limit"
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_source_is_not_an_extra_slice_and_failed_archives_do_not_pin_digests() {
+    let mut engine = Imaging::new();
+    let a = ct(0, "test");
+    let b = ct(1, "test");
+    add(&mut engine, &a);
+    let bad = package(&[&b, b"\x1f\x8bbad"]);
+    assert!(engine.execute(r#"{"op":"add"}"#, &bad).is_err());
+    add(&mut engine, &package(&[&a, &b]));
+    let catalog = get(&mut engine, json!({"op":"catalog"}));
+    assert_eq!(catalog["duplicates"], 1);
+    assert_eq!(catalog["series"][0]["dims"][2], 2);
+}
+#[test]
+fn range_mip_and_picks_agree_for_principal_and_oblique_rays() {
+    let mut engine = Imaging::new();
+    for z in 0..5 {
+        add(&mut engine, &ct(z, "test"))
+    }
+    get(&mut engine, json!({"op":"catalog"}));
+    for yaw in [0, 29] {
+        let mut cmd = json!({"op":"render","plane":"mip","size":65,"center":200,"width":400,"yaw":yaw,"pitch":90,"threshold":150,"upper":250,"mip_range":true});
+        let pixels = engine.execute(&cmd.to_string(), &[]).unwrap();
+        assert!(pixels[(32 * 65 + 32) * 4] > 0);
+        cmd["op"] = json!("pick");
+        cmd["points"] = json!([[32, 32]]);
+        assert_eq!(get(&mut engine, cmd.clone()), json!([1, 1, 1]));
+        cmd["threshold"] = json!(200);
+        assert_eq!(get(&mut engine, cmd), Value::Null);
+    }
 }

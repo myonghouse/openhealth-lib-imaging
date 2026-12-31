@@ -218,6 +218,7 @@ footer label:first-child,
   }
 }
 
+#bundle,
 #tags {
   width: min(800px, 94vw);
   max-height: 85vh;
@@ -226,6 +227,7 @@ footer label:first-child,
   border: 1px solid var(--line);
   border-radius: 10px;
 }
+#bundle form,
 #tags form {
   float: right;
 }
@@ -263,3 +265,23 @@ footer label:first-child,
     min-height: 1520px;
   }
 }
+#folderDialog, #bundle {
+  width: min(530px, 94vw);
+  max-height: 90dvh;
+  color: inherit;
+  background: #151c26;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px;
+}
+#folderSeries { width: 100%; margin-bottom: 14px; }
+#folderSeries option { padding: 5px; }
+#exportStatus { display: block; margin-top: 14px; color: var(--accent); }
+dialog::backdrop { background: #050810aa; }
+header { flex-wrap: wrap; }
+.coordinates { display:flex; flex-wrap: wrap; justify-content:center; gap:16px; padding-bottom:6px; }
+.coordinates input, #upper { width: 6em; }
+#threshold { max-width: 130px; }
+#ohai { margin: 18px 0 0; border: 1px solid var(--line); border-radius: 8px; }
+#ohai label { margin-bottom: 10px; flex-wrap: wrap; }
+#ohai input[type="number"] { width: 6em; }

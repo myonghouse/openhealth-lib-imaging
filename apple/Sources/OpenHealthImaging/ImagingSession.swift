@@ -16,7 +16,7 @@ public actor ImagingSession {
     }
     deinit { oh_imaging_free(handle) }
 
-    /// Returns binary data for render, video, review, roi3d, roi_stl, hu, segment_bytes, segment_brush, segment_plane, set_segment_plane, anatomy and stl. Other results are UTF-8 JSON.
+    /// Returns binary data for render, video, review, roi3d, roi_stl, hu, segment_bytes, segment_brush, segment_plane, set_segment_plane, anatomy stl, metadata_export, export_zip, export_finish, export_pixels, export_raw, export_pgm and document_pdf. Other results are UTF-8 JSON.
     public func execute(_ command: String, bytes: Data = Data()) throws -> Data {
         guard !command.utf8.contains(0) else { throw ImagingError.bridge }
         var count = 0
@@ -74,5 +74,33 @@ extension ImagingSession {
 
     public func clearSegmentation(series: Int) throws {
         _ = try execute(#"{"op":"clear_segment","series":\#(series)}"#)
+    }
+}
+
+extension ImagingSession {
+    /// Preserve original DICOM bytes including patient information. Accepts archives and individual objects.
+    public func exportDICOMArchive(_ inputs: [Data]) throws -> Data {
+        _ = try execute(#"{"op":"export_begin"}"#)
+        do {
+            for input in inputs {
+                _ = try execute(#"{"op":"export_add"}"#, bytes: input)
+            }
+            return try execute(#"{"op":"export_finish"}"#)
+        } catch {
+            _ = try? execute(#"{"op":"export_cancel"}"#)
+            throw error
+        }
+    }
+
+    /// Extract an opaque PDF attachment without opening it.
+    public func embeddedPDF(_ input: Data) throws -> Data {
+        try execute(#"{"op":"document_pdf"}"#, bytes: input)
+    }
+}
+
+extension ImagingSession {
+    /// Native axial dimensions, top row first. RGB8 for color, Float32 little-endian for scalar values.
+    public func rawSlice(series: Int, index: Int) throws -> Data {
+        try execute(#"{"op":"export_raw","series":\#(series),"index":\#(index)}"#)
     }
 }

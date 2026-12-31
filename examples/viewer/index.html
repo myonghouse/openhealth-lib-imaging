@@ -8,11 +8,49 @@
   <header>
     <strong><span>✣</span> OpenHealth</strong><b>Imaging</b
     ><small id="study">Synthetic CT</small>
+    <button id="bundleOpen" disabled>Export</button>
     <button id="tagOpen">Metadata</button><button id="demo">Demo</button
     ><label class="button"
-      >Open DICOM<input id="open" type="file" multiple hidden
+      >DICOM / Archive<input id="open" type="file" multiple hidden
     /></label>
+    <button id="chooseFolder">Open folder</button>
+    <input id="folder" type="file" webkitdirectory multiple hidden />
   </header>
+  <dialog id="folderDialog">
+    <h2>Local DICOM folder</h2>
+    <p id="scanProgress" role="status"></p>
+    <select id="folderSeries" aria-label="Folder series" size="8" hidden></select>
+    <button id="loadGroup" disabled>Open series</button>
+    <button id="stopScan">Cancel</button>
+  </dialog>
+  <dialog id="bundle">
+    <form method="dialog"><button>Close</button></form>
+    <h2>Export local study</h2>
+    <p>Rendered canvas · No rulers or crosshairs</p>
+    <select id="exportPane" aria-label="Canvas"><option value="slice">Slice</option><option value="view">Projection / 3D</option></select>
+    <button id="savePng">PNG</button>
+    <button id="saveWebp">WebP</button>
+    <p id="rawInfo"></p>
+    <button id="saveRaw">RAW</button>
+    <p>Original DICOM files retain patient information. Includes all studies in the selected inputs.</p>
+    <button id="originals">Download organized ZIP</button>
+    <p>Current axial slice · grayscale only</p>
+    <button id="pgm">PGM preview</button>
+    <button id="pixels">Pixel values (TXT)</button>
+    <fieldset id="ohai" hidden>
+      <legend>AI mask · Offline exchange</legend>
+      <p>Contains sensitive CT values. Nothing is uploaded by this viewer.</p>
+      <label>Task <select id="aiTask"><option>lung</option><option>liver</option><option>nodule</option></select></label>
+      <label>Axial slices (1-based)
+        <input type="number" id="aiStart" min="1" step="1" aria-label="First slice" />
+        <input type="number" id="aiEnd" min="1" step="1" aria-label="Last slice" />
+      </label>
+      <button id="aiExport">Export AI request</button>
+      <button id="aiImport">Import AI result</button>
+      <input type="file" id="aiFile" accept=".ohai" hidden />
+    </fieldset>
+    <output id="exportStatus" role="status"></output>
+  </dialog>
   <dialog id="tags">
     <form method="dialog"><button>Close</button></form>
     <h2>DICOM metadata</h2>
@@ -20,6 +58,7 @@
     <label>Search tags <input id="tagQuery" type="search" /></label>
     <output id="tagStatus" role="status"></output>
     <div id="tagRows"></div>
+    <button id="embeddedPdf" hidden>Download embedded PDF</button>
     <button id="tagExport" disabled>Download edited copy</button>
   </dialog>
   <main>
@@ -45,6 +84,9 @@
       <button id="reset">Reset view</button>
     </div>
     <div class="tools">
+      <label id="batchLabel" hidden>Folder
+        <select id="batch" aria-label="Folder batch"></select>
+      </label>
       <label
         >Series
         <select id="seriesList"></select
@@ -78,6 +120,7 @@
           </div>
         </div>
         <footer>
+          <label>Step <select id="step"><option>1</option><option>5</option><option>10</option><option>25</option></select></label>
           <button id="prev" aria-label="Previous slice">−</button
           ><input type="range" id="index" min="0" aria-label="Slice" /><button
             id="next"
@@ -94,6 +137,13 @@
             <option value="mip">MIP</option>
             <option value="mesh">Surface</option>
           </select>
+          <select id="tissue" aria-label="CT display range" title="Approximate intensity ranges, not segmentation">
+            <option value="custom">Custom range</option>
+            <option value="bone">Bone</option>
+            <option value="vessel">Contrast vessels</option>
+            <option value="soft">Soft tissue</option>
+            <option value="exclude">Exclude dense voxels</option>
+          </select>
           <select id="preset" aria-label="Camera">
             <option value="oblique">Oblique</option>
             <option value="front">Front</option>
@@ -107,6 +157,16 @@
           <label><input type="checkbox" id="mask" disabled /> Mask</label
           ><span id="viewZoom">100%</span>
         </nav>
+        <div class="coordinates" aria-label="Source voxel position">
+          <label>X <input id="axis0" type="number" min="0" step="1" /></label>
+          <label>Y <input id="axis1" type="number" min="0" step="1" /></label>
+          <label>Z <input id="axis2" type="number" min="0" step="1" /></label>
+        </div>
+        <div class="coordinates" title="Six-connected voxels inside the selected intensity range. Source images stay unchanged.">
+          <button id="isolate">Isolate connected</button>
+          <button id="exclude">Hide connected</button>
+          <button id="restore" disabled>Restore</button>
+        </div>
         <div class="stage" id="view">
           <div class="image">
             <canvas></canvas><svg aria-hidden="true"></svg>
@@ -123,7 +183,8 @@
               max="2000"
               value="250"
             /><output id="level">250</output></label
-          ><label><input id="crop" type="checkbox" /> Slice ±10</label>
+          ><label>Max <input type="number" id="upper" placeholder="All" step="any" /></label>
+          <label><input id="crop" type="checkbox" /> Slice ±10</label>
         </footer>
       </section>
       <section class="extra" hidden>

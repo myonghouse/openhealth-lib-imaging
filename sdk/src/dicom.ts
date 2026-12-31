@@ -7,3 +7,5 @@ export * from "./previews.js";
 export * from "./views.js";
 export * from "./editor.js";
 export * from "./navigation.js";
+export * from "./reports.js";
+export * from "./local.js";

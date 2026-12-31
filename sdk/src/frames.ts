@@ -16,6 +16,7 @@ type Command = {
   radius?: number;
   start?: number;
   end?: number;
+  mip_range?: boolean;
   threshold?: number;
   upper?: number;
   patient_orientation?: boolean;
@@ -46,6 +47,7 @@ function compatible(a: Job, b: Job) {
     x.patient_orientation === y.patient_orientation &&
     x.start === y.start &&
     x.end === y.end &&
+    x.mip_range === y.mip_range &&
     x.threshold === y.threshold &&
     x.upper === y.upper &&
     x.radius === y.radius
@@ -80,10 +82,25 @@ export class FrameRenderer {
     private readonly fail: (message: string) => void,
     private readonly ready?: (current: boolean) => void,
   ) {}
+  clear() {
+    this.latest = this.painted = undefined;
+    this.canvas.width = 0;
+    delete this.canvas.dataset.rendered;
+    this.ready?.(false);
+  }
   render(source: PixelSource, key: string, width: number, height: number) {
-    const job: Job = { source, key, width, height, command: JSON.parse(key) };
-    this.latest = job;
     const c = this.canvas;
+    let command: Command;
+    try {
+      command = JSON.parse(key);
+      if (!command || typeof command.op !== "string") throw Error("Invalid frame command");
+    } catch {
+      this.clear();
+      this.fail("Invalid frame command");
+      return () => {};
+    }
+    const job: Job = { source, key, width, height, command };
+    this.latest = job;
     if (!this.painted || !compatible(this.painted, job))
       c.style.visibility = "hidden";
     delete c.dataset.rendered;
@@ -128,4 +145,37 @@ export class FrameRenderer {
       if (pending && pending !== job) void this.draw(pending);
     }
   }
+}
+
+// One instance per immutable study. Segmentation edits are never cached.
+export function cachedSlices(source: PixelSource, limit = 24 * 1024 * 1024): PixelSource {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw Error("cache budget");
+  const entries = new Map<string, Uint8Array>();
+  let used = 0;
+  return {
+    async request(command) {
+      const c = command as Command;
+      if (c.op !== "render" || c.segmented || c.mask ||
+          !["axial", "coronal", "sagittal"].includes(c.plane ?? ""))
+        return source.request(command);
+      const key = JSON.stringify(command);
+      const hit = entries.get(key);
+      if (hit) {
+        entries.delete(key);
+        entries.set(key, hit);
+        return hit;
+      }
+      const bytes = await source.request(command);
+      if (bytes.byteLength && bytes.byteLength <= limit && !entries.has(key)) {
+        while (entries.size && (used + bytes.byteLength > limit || entries.size >= 32)) {
+          const first = entries.keys().next().value!;
+          used -= entries.get(first)!.byteLength;
+          entries.delete(first);
+        }
+        entries.set(key, bytes);
+        used += bytes.byteLength;
+      }
+      return bytes;
+    },
+  };
 }

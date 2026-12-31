@@ -267,13 +267,23 @@ test("only sectioned translucent meshes draw a back face, including during selec
     { width: 100, height: 100, getContext: () => gl },
     bytes,
   );
-  const view = { ...initial, opacity: [0, 55] };
+  const view = { ...initial, opacity: [0, 55], hidden: [] };
   scene.draw(view);
   assert.deepEqual(passes.splice(0), ["BACK"]);
   scene.draw({ ...view, cut: 25 });
   assert.deepEqual(passes.splice(0), ["FRONT", "BACK"]);
   assert.equal(scene.draw({ ...view, cut: 25 }, [0.5, 0.5]), 7);
   assert.deepEqual(passes.splice(0), ["both"]);
+  view.hidden.push(7);
+  scene.draw(view);
+  assert.deepEqual(passes, []);
+  view.hidden.pop();
+  scene.draw(view);
+  assert.deepEqual(passes.splice(0), ["BACK"]);
+  view.opacity[1] = 0;
+  scene.draw(view);
+  assert.deepEqual(passes, []);
+  view.opacity[1] = 55;
   scene.draw({ ...view, cut: 1 });
   assert.deepEqual(passes, []);
   scene.dispose();

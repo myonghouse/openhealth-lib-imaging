@@ -35,6 +35,14 @@ export function stepSlice(
   return next;
 }
 
+// Index controls operate in source-grid coordinates independent of camera rotation.
+export function setVoxelAxis(dims: Triple, focus: Triple, axis: number, value: number): Triple {
+  if (![0,1,2].includes(axis) || !Number.isSafeInteger(value)) throw Error("voxel");
+  const next: Triple = [...focus];
+  next[axis] = clamp(value, dims[axis] - 1);
+  return next;
+}
+
 export type Landmark = { id: number; voxel: Triple; label: string };
 
 // Project source-grid landmarks onto the standard volume, MIP and mesh camera.

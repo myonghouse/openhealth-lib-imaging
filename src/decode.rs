@@ -1,12 +1,11 @@
 use super::*;
+use crate::archive::{ENTRIES, FILE};
 use dicom_pixeldata::{
     PhotometricInterpretation as Photo, PixelDecoder, PixelRepresentation, PlanarConfiguration,
 };
-use std::io::{Cursor, Read};
+use sha2::{Digest, Sha256};
 
-const FILE: usize = 128 << 20;
 const VOXELS: usize = 128 << 20;
-const ENTRIES: usize = 4096;
 
 impl Imaging {
     pub(super) fn add(
@@ -17,42 +16,47 @@ impl Imaging {
         if data.len() > FILE {
             return Err("limit".into());
         }
-        if data.starts_with(b"PK\x03\x04") {
-            if expected.is_some() {
-                return Err("identity".into());
-            }
-            let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| "zip")?;
-            if zip.len() > ENTRIES {
-                return Err("limit".into());
-            }
-            let mut remaining = 512 << 20;
-            for i in 0..zip.len() {
-                let entry = zip.by_index(i).map_err(|_| "zip")?;
-                if entry.is_dir() || entry.name().starts_with("__MACOSX/") {
-                    continue;
-                }
-                if entry.size() > FILE as u64 || entry.size() > remaining {
-                    return Err("limit".into());
-                }
-                let mut buf = Vec::new();
-                entry
-                    .take(remaining.min(FILE as u64) + 1)
-                    .read_to_end(&mut buf)
-                    .map_err(|_| "zip")?;
-                if buf.len() as u64 > remaining || buf.len() > FILE {
-                    return Err("limit".into());
-                }
-                remaining -= buf.len() as u64;
-                self.add_file(&buf, None)?;
-            }
-        } else {
-            self.add_file(data, expected)?
+        if expected.is_some() || data.get(128..132) == Some(b"DICM") {
+            return self.add_file(data, expected);
         }
-        Ok(())
+        // Roll back only appended data. Do not clone existing image buffers.
+        let before: Vec<_> = self
+            .series
+            .iter()
+            .map(|s| (s.slices.len(), s.window))
+            .collect();
+        let counts = (self.voxels, self.skipped, self.duplicates);
+        let previous = self.imported.clone();
+        let result = archive::visit(data, &mut |bytes| self.add_file(bytes, None));
+        if result.is_err() {
+            self.series.truncate(before.len());
+            for (s, (len, window)) in self.series.iter_mut().zip(before) {
+                s.slices.truncate(len);
+                s.window = window;
+            }
+            (self.voxels, self.skipped, self.duplicates) = counts;
+            self.imported = previous;
+        }
+        result
     }
 
     fn add_file(&mut self, data: &[u8], expected: Option<&[String; 3]>) -> Result<(), String> {
-        if self.skipped + self.series.iter().map(|s| s.slices.len()).sum::<usize>() >= ENTRIES {
+        // Only suppress identical original bytes. A reused SOP UID can refer to changed pixels.
+        let digest: Option<[u8; 32]> = expected.is_none().then(|| Sha256::digest(data).into());
+        if digest
+            .as_ref()
+            .is_some_and(|key| self.imported.contains(key))
+        {
+            self.duplicates = self.duplicates.saturating_add(1);
+            return Ok(());
+        }
+        let used = self.skipped
+            + self
+                .series
+                .iter()
+                .map(|s| s.slices.len().max(1))
+                .sum::<usize>();
+        if used >= ENTRIES {
             return Err("limit".into());
         }
         let mut s = match decode(data, VOXELS - self.voxels, expected) {
@@ -64,11 +68,17 @@ impl Imaging {
                 return Ok(());
             }
         };
-        self.voxels += s
+        if s.slices.len().max(1) > ENTRIES - used {
+            return Err("limit".into());
+        }
+        let added = s
             .study
             .video
             .as_ref()
             .map_or_else(|| s.dims.iter().product::<usize>(), Vec::len);
+        if added > VOXELS - self.voxels {
+            return Err("limit".into());
+        }
         // Never group absent UIDs, different frames of reference, localizers, or multiframe cine.
         let matching = self.series.iter_mut().find(|v| {
             !s.key.is_empty()
@@ -82,7 +92,12 @@ impl Imaging {
                 && s.study.voi_lut == v.study.voi_lut
                 && s.tags.get("VOILUTFunction") == v.tags.get("VOILUTFunction")
                 && s.calibrated == v.calibrated
-                && s.slices[0].rgb.is_some() == v.slices[0].rgb.is_some()
+                && s.study.video.is_none()
+                && v.study.video.is_none()
+                && s.slices
+                    .first()
+                    .zip(v.slices.first())
+                    .is_some_and(|(a, b)| a.rgb.is_some() == b.rgb.is_some())
                 && s.axes
                     .iter()
                     .flatten()
@@ -102,6 +117,10 @@ impl Imaging {
         } else {
             return Err("limit".into());
         }
+        if let Some(key) = digest {
+            self.imported.insert(key);
+        }
+        self.voxels += added;
         Ok(())
     }
 }
@@ -111,8 +130,9 @@ fn decode(
     budget: usize,
     expected: Option<&[String; 3]>,
 ) -> Result<Series, &'static str> {
-    let mut obj = dicom_object::from_reader(data).map_err(|_| "dicom")?;
+    let mut obj = metadata::open(data, false)?;
     let transfer_syntax = obj.meta().transfer_syntax().to_string();
+    let d = metadata::frame_count(&obj)?;
     compressed::normalize(&mut obj, budget)?;
     compressed::expand_422(&mut obj, budget)?;
     let text = |tag: &str| {
@@ -148,7 +168,6 @@ fn decode(
     };
     let w = number("Columns").ok_or("dimensions")?;
     let h = number("Rows").ok_or("dimensions")?;
-    let d = number("NumberOfFrames").unwrap_or(1);
     if !(1..=8192).contains(&w)
         || !(1..=8192).contains(&h)
         || !(1..=ENTRIES).contains(&d)
@@ -157,29 +176,80 @@ fn decode(
     {
         return Err("limit");
     }
-    if !matches!(number("SamplesPerPixel"), Some(1 | 3))
-        || !matches!(number("BitsAllocated"), Some(8 | 16))
-    {
-        return Err("format");
+    use dicom_core::Tag;
+    enum FloatPixels<'a> {
+        Single(&'a [f32]),
+        Double(&'a [f64]),
     }
-    let decoded = obj.decode_pixel_data().map_err(|_| "codec")?;
-    if decoded.rows() as usize != h
-        || decoded.columns() as usize != w
-        || decoded.number_of_frames() as usize != d
-    {
-        return Err("dimensions");
-    }
-    let bits = decoded.bits_stored();
-    let allocated = decoded.bits_allocated();
-    if bits == 0 || bits > allocated || allocated > 16 || decoded.high_bit() != bits - 1 {
-        return Err("bits");
-    }
-    let signed = decoded.pixel_representation() == PixelRepresentation::Signed;
-    let photo = decoded.photometric_interpretation();
-    let color = match (photo, decoded.samples_per_pixel()) {
-        (Photo::Monochrome1 | Photo::Monochrome2, 1) => false,
-        (Photo::Rgb | Photo::YbrFull, 3) if allocated == 8 => true,
-        _ => return Err("color"),
+    let floats = match (
+        obj.get(Tag(0x7fe0, 8)),
+        obj.get(Tag(0x7fe0, 9)),
+        obj.get(Tag(0x7fe0, 16)),
+    ) {
+        (Some(el), None, None) if number("BitsAllocated") == Some(32) => Some(FloatPixels::Single(
+            el.float32_slice().map_err(|_| "float")?,
+        )),
+        (None, Some(el), None) if number("BitsAllocated") == Some(64) => Some(FloatPixels::Double(
+            el.float64_slice().map_err(|_| "float")?,
+        )),
+        (None, None, _) => None,
+        _ => return Err("pixels"),
+    };
+    let decoded = if let Some(values) = &floats {
+        let len = match values {
+            FloatPixels::Single(v) => v.len(),
+            FloatPixels::Double(v) => v.len(),
+        };
+        if len != w * h * d
+            || number("SamplesPerPixel") != Some(1)
+            || text("PhotometricInterpretation") != "MONOCHROME2"
+            || [
+                "ModalityLUTSequence",
+                "FloatPixelPaddingValue",
+                "DoubleFloatPixelPaddingValue",
+            ]
+            .iter()
+            .any(|n| obj.element_by_name(n).is_ok())
+        {
+            return Err("float");
+        }
+        None
+    } else {
+        if !matches!(number("SamplesPerPixel"), Some(1 | 3))
+            || !matches!(number("BitsAllocated"), Some(8 | 16))
+        {
+            return Err("format");
+        }
+        let data = obj.decode_pixel_data().map_err(|_| "codec")?;
+        if data.rows() as usize != h
+            || data.columns() as usize != w
+            || data.number_of_frames() as usize != d
+        {
+            return Err("dimensions");
+        }
+        Some(data)
+    };
+    let (bits, allocated, signed, photo, color) = if let Some(data) = &decoded {
+        let bits = data.bits_stored();
+        let allocated = data.bits_allocated();
+        if bits == 0 || bits > allocated || allocated > 16 || data.high_bit() != bits - 1 {
+            return Err("bits");
+        }
+        let photo = data.photometric_interpretation();
+        let color = match (photo, data.samples_per_pixel()) {
+            (Photo::Monochrome1 | Photo::Monochrome2, 1) => false,
+            (Photo::Rgb | Photo::YbrFull, 3) if allocated == 8 => true,
+            _ => return Err("color"),
+        };
+        (
+            bits,
+            allocated,
+            data.pixel_representation() == PixelRepresentation::Signed,
+            photo,
+            color,
+        )
+    } else {
+        (0, 0, false, &Photo::Monochrome2, false)
     };
     let modality_lut = lut::Lut::read(&obj, "ModalityLUTSequence")?;
     let voi_lut = lut::Lut::read(&obj, "VOILUTSequence")?;
@@ -188,7 +258,20 @@ fn decode(
     {
         return Err("lut");
     }
-    let rescale = decoded.rescale().map_err(|_| "rescale")?;
+    let rescale = decoded
+        .as_ref()
+        .map(|data| data.rescale())
+        .transpose()
+        .map_err(|_| "rescale")?;
+    let float_scale = |name, default| -> Result<f32, &'static str> {
+        if floats.is_none() || text(name).is_empty() {
+            Ok(default)
+        } else {
+            text(name).parse().map_err(|_| "rescale")
+        }
+    };
+    let slope = float_scale("RescaleSlope", 1.)?;
+    let intercept = float_scale("RescaleIntercept", 0.)?;
     let kind = text("Modality");
     let enhanced = if matches!(kind.as_str(), "CT" | "MR" | "PT") && d > 1 {
         study::enhanced(&obj, d)
@@ -255,6 +338,32 @@ fn decode(
         None
     };
     for frame in 0..d {
+        if let Some(values) = &floats {
+            let mut pixels = Vec::with_capacity(w * h);
+            for i in frame * w * h..(frame + 1) * w * h {
+                let value = match values {
+                    FloatPixels::Single(v) => v[i],
+                    FloatPixels::Double(v) => v[i] as f32,
+                };
+                let v = value * slope + intercept;
+                if !v.is_finite() {
+                    return Err("float");
+                }
+                low = low.min(v);
+                high = high.max(v);
+                pixels.push(v);
+            }
+            slices.push(Slice {
+                padding: None,
+                instance: if d > 1 { frame as i32 } else { instance },
+                sop: text("SOPInstanceUID"),
+                origin: enhanced.as_ref().map(|e| e.origins[frame]).or(origin),
+                pixels,
+                rgb: None,
+            });
+            continue;
+        }
+        let decoded = decoded.as_ref().ok_or("pixels")?;
         let raw = decoded.frame_data(frame as u32).map_err(|_| "pixels")?;
         if raw.len() != w * h * (allocated / 8) as usize * decoded.samples_per_pixel() as usize {
             return Err("pixels");
@@ -289,6 +398,7 @@ fn decode(
             low = 0.;
             high = 255.;
         } else {
+            let rescale = rescale.as_ref().ok_or("rescale")?;
             let scale = rescale.get(frame).or(rescale.first()).ok_or("rescale")?;
             let range = 1i32 << bits;
             for chunk in raw.chunks_exact((allocated / 8) as usize) {

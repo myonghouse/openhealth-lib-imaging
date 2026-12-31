@@ -36,6 +36,18 @@ impl Series {
         let mut faces = Vec::new();
         for z in (c.start..end).step_by(step) {
             for y in (0..self.dims[1] - 1).step_by(step) {
+                // Adjacent cells share a complete YZ face, even at a short final stride.
+                let next_y = (y + step).min(self.dims[1] - 1);
+                let next_z = (z + step).min(end);
+                let face = |x| {
+                    [
+                        self.at(x, y, z),
+                        self.at(x, next_y, z),
+                        self.at(x, y, next_z),
+                        self.at(x, next_y, next_z),
+                    ]
+                };
+                let mut left = face(0);
                 for x in (0..self.dims[0] - 1).step_by(step) {
                     let pos = [x, y, z];
                     let lengths = [
@@ -43,9 +55,11 @@ impl Series {
                         step.min(self.dims[1] - 1 - y),
                         step.min(end - z),
                     ];
-                    let values = CORNERS.map(|[i, j, k]| {
-                        self.at(x + i * lengths[0], y + j * lengths[1], z + k * lengths[2])
-                    });
+                    let right = face(x + lengths[0]);
+                    let values = [
+                        left[0], right[0], right[1], left[1], left[2], right[2], right[3], left[3],
+                    ];
+                    left = right;
                     let mut mask = 0;
                     for (i, v) in values.iter().enumerate() {
                         if *v < c.threshold || *v > c.upper {

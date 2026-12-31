@@ -68,7 +68,10 @@ export function renderCommand(
     end,
   };
   if (plane === "mip")
-    return JSON.stringify({ ...view, ...windowing, hot: opts.hot });
+    return JSON.stringify({
+      ...view, ...windowing, hot: opts.hot,
+      ...(opts.mipRange ? { mip_range: true, threshold, upper } : {}),
+    });
   const { opacity, wire, clip, light, stride, smooth } = opts;
   return JSON.stringify({
     ...view,

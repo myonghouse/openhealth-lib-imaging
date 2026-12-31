@@ -70,6 +70,7 @@ export type Mark = {
 };
 export type Options = {
   patientOrientation?: boolean;
+  mipRange?: boolean;
   color_adjust?: Triple;
   peer?: number;
   blend?: number;

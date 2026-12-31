@@ -175,6 +175,11 @@ impl Series {
 
     // On principal views adjacent pixels frequently map to the same ray.
     // Visit each source voxel on that ray once, even for very thin slices.
+    #[inline]
+    fn mip_sample(c: &Command, value: f32) -> bool {
+        (!c.mip_range || (c.threshold..=c.upper).contains(&value)) && (!c.segmented || value > 0.)
+    }
+
     fn principal_mip(&self, c: &Command, end: usize, scale: f32, right: V3, down: V3) -> Vec<u8> {
         let axis = |d: V3| d.iter().position(|v| v.abs() > 0.5).unwrap();
         let (u, v) = (axis(right), axis(down));
@@ -204,7 +209,7 @@ impl Series {
                     high[a] - 1 - (k - low[a])
                 };
                 let value = self.at(p[0], p[1], p[2]);
-                if value > peak && (!c.segmented || value > 0.) {
+                if value > peak && Self::mip_sample(c, value) {
                     peak = value;
                     hit = Some(p);
                 }
@@ -236,9 +241,16 @@ impl Series {
                     let mut peak = f32::NEG_INFINITY;
                     for k in low[a]..high[a] {
                         p[a] = k;
-                        peak = peak.max(self.at(p[0], p[1], p[2]));
+                        let value = self.at(p[0], p[1], p[2]);
+                        if Self::mip_sample(c, value) {
+                            peak = peak.max(value);
+                        }
                     }
-                    color = self.mip_color(peak, c);
+                    color = if peak.is_finite() {
+                        self.mip_color(peak, c)
+                    } else {
+                        [0; 4]
+                    };
                     last_col = Some(col);
                 }
                 let i = base + x * 4;
@@ -310,15 +322,15 @@ impl Series {
                         .clamp(if k == 2 { c.start } else { 0 }, last[k])
                 });
                 let value = self.at(p[0], p[1], p[2]);
-                if mip {
-                    if c.pick.is_some() && value > peak && (!c.segmented || value > 0.) {
+                if mip && Self::mip_sample(c, value) {
+                    if c.pick.is_some() && value > peak {
                         hit = Some(p);
                     }
                     peak = peak.max(value);
                     if c.pick.is_none() && peak >= saturated {
                         break;
                     }
-                } else if value >= c.threshold && value <= c.upper {
+                } else if !mip && value >= c.threshold && value <= c.upper {
                     if c.pick.is_some() {
                         return json!(p).to_string().into_bytes();
                     }

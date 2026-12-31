@@ -92,7 +92,7 @@ const base = (p: Plan) => p.start * p.dims[0] * p.dims[1];
 
 export function writeRequest(
   input: Plan,
-  slice: (index: number) => Uint8Array,
+  slice: (index: number) => Uint8Array | Promise<Uint8Array>,
   options: { signal?: AbortSignal; progress?: (done: number) => void } = {},
 ) {
   const p = planOf(input),
@@ -107,7 +107,9 @@ export function writeRequest(
       let last = performance.now();
       for (let z = p.start; z <= p.end; z++) {
         signal?.throwIfAborted();
-        const row = slice(z);
+        const pending = slice(z);
+        const row = pending instanceof Uint8Array ? pending : await pending;
+        signal?.throwIfAborted();
         requireValid(row.length === stride);
         checkFloats(row);
         bytes.set(row, (z - p.start) * stride);

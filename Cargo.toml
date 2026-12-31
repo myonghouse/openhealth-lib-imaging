@@ -11,6 +11,12 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
+flate2 = "1"
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false, features = ["deflate"] }
+tar = { version = "0.4", default-features = false }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["deflate", "ppmd", "bzip2"] }
 dicom-object = "0.10.1"
 dicom-core = "0.10.1"
 glam = "0.34.3"
@@ -30,3 +36,6 @@ strip = "debuginfo"
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
+
+[dev-dependencies]
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress"] }

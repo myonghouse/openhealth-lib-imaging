@@ -6,11 +6,11 @@ This project-specific format exchanges numeric research inputs and binary masks.
 
 ## Workflow
 
-1. Open a supported CT stack in the viewer. Expand **Local ONNX analysis**, choose lung, liver or nodule, set the slice interval and position the crosshair. The file controls require a secure browser context such as HTTPS or localhost.
-2. Choose **Export AI request**. The download is `openhealth-request.ohai`. Send it only to the intended local processing tool. Selecting this action does not run inference.
-3. A processor reads the selected HU frames and writes `openhealth-result.ohai` with the same geometry and a binary mask. The Rust adapter below accepts bytes covering only the requested interval. The TypeScript adapter accepts the full grid with zeros elsewhere.
-4. Open the original series and choose **Import AI result**. A valid result replaces the mask for that series and restores its analysis task and slice interval. The viewer validates the series fingerprint and grid. It does not require a pending job, so a matching result can be reopened in a later session. Check its source and interval before use.
-5. Select **Largest mask slice** to focus an occupied voxel, or **3D mask surface** to inspect the surface. Mark a candidate explicitly for manual review. Export the result before clearing or closing the study. The same export is available for supported local ONNX results.
+1. Open a portable axial CT stack in the viewer and choose **Export → AI mask**. Select lung, liver or nodule. The displayed inclusive interval is one-based. File coordinates are zero-based. Web Crypto must be available.
+2. **Export AI request** downloads `openhealth-request.ohai`. The viewer reads the selected slices one at a time. This action does not run inference.
+3. Run a trusted processor or use the [optional MCP bridge](../mcp/README.md). A processor reads the selected HU frames and writes a binary result using the same geometry, task, position and interval.
+4. On the matching source series choose **Export → Import AI result**. The viewer validates the grid and fingerprint. The optional adapter also matches the original request plan. Only import trusted files. A nonempty mask is displayed separately and focuses a foreground voxel. Existing edits and active masks are protected.
+5. Use **Restore** to remove the imported overlay. The source pixels remain unchanged.
 
 ## File layout
 

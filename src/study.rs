@@ -110,7 +110,7 @@ impl Imaging {
                 row
             })
             .collect::<Vec<_>>();
-        json!({"series":rows,"skipped":self.skipped})
+        json!({"series":rows,"skipped":self.skipped,"duplicates":self.duplicates})
     }
 }
 fn items<'a>(obj: &'a Object, key: &str) -> Option<&'a [Object]> {

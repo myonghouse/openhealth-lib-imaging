@@ -1,5 +1,7 @@
 //! Local DICOM workstation. HTTP, the DOM and persistence stay outside this crate.
 mod analysis;
+mod archive;
+mod export;
 mod statistics;
 use statistics::Stats;
 mod anatomy;
@@ -61,6 +63,13 @@ pub(crate) struct Slice {
     rgb: Option<Vec<u8>>,
 }
 impl Slice {
+    fn raw_scalar(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pixels.len() * 4);
+        for value in &self.pixels {
+            out.extend_from_slice(&value.to_le_bytes())
+        }
+        out
+    }
     fn padded(&self, k: usize) -> bool {
         self.padding.as_ref().is_some_and(|m| m[k])
     }
@@ -143,7 +152,7 @@ impl Series {
         let labels = self.axes.map(|a| [direction(a.map(|v| -v)), direction(a)]);
         json!({"dims":self.dims,"spacing":self.spacing,"window":self.window,"label":self.label,
             "modality":self.kind,"stack":self.stack,"calibrated":self.calibrated,"axes":labels,
-            "tags":self.tags,"color":self.study.video.is_some()||self.slices[0].rgb.is_some(),"inverse":self.inverse})
+            "tags":self.tags,"color":self.study.video.is_some()||self.slices.first().is_some_and(|s|s.rgb.is_some()),"inverse":self.inverse})
     }
 
     #[inline]
@@ -264,6 +273,7 @@ struct Command {
     yaw: f32,
     pitch: f32,
     size: usize,
+    mip_range: bool,
     threshold: f32,
     upper: f32,
     mask: bool,
@@ -284,8 +294,11 @@ struct Command {
 pub struct Imaging {
     series: Vec<Series>,
     pending: Option<Box<Imaging>>,
+    bundle: Option<export::Bundle>,
     voxels: usize,
     skipped: usize,
+    duplicates: usize,
+    imported: std::collections::HashSet<[u8; 32]>,
     ready: bool,
     mesh: Option<mesh::Mesh>,
     derived: BTreeMap<usize, Series>,
@@ -299,6 +312,48 @@ impl Imaging {
     pub fn execute(&mut self, command: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
         let mut cmd: Command = serde_json::from_str(command).map_err(|_| "command")?;
         let value = match cmd.op.as_str() {
+            "export_zip" => {
+                let mut bundle = export::Bundle::default();
+                bundle.add(bytes)?;
+                return bundle.finish();
+            }
+            "export_begin" => {
+                self.bundle = Some(export::Bundle::default());
+                Value::Null
+            }
+            "export_add" => {
+                let mut bundle = self.bundle.take().ok_or("export_begin")?;
+                bundle.add(bytes)?;
+                self.bundle = Some(bundle);
+                Value::Null
+            }
+            "export_cancel" => {
+                self.bundle = None;
+                Value::Null
+            }
+            "export_finish" => return self.bundle.take().ok_or("export_begin")?.finish(),
+            "export_pgm" | "export_pixels" if self.ready => {
+                return export::plane(
+                    self.series.get(cmd.series).ok_or("series")?,
+                    cmd.index,
+                    cmd.op == "export_pgm",
+                )
+            }
+            "folder_info" => return metadata::folder_info(bytes),
+            "export_raw" if self.ready => {
+                let s = self.series.get(cmd.series).ok_or("series")?;
+                if s.study.video.is_some() {
+                    return Err("video".into());
+                }
+                let frame = s.slices.get(cmd.index).ok_or("slice")?;
+                if let Some(rgb) = &frame.rgb {
+                    return Ok(rgb.clone());
+                }
+                return Ok(frame.raw_scalar());
+            }
+            "dicomdir" => return metadata::directory(bytes),
+            "document_pdf" => return metadata::pdf(bytes),
+            "header" => return metadata::header(bytes),
             "metadata" => return metadata::execute(bytes, None),
             "metadata_export" => return metadata::execute(bytes, Some(&cmd.edits)),
             "anatomy" => return anatomy::assemble(bytes),
@@ -424,7 +479,7 @@ impl Imaging {
                 }
                 if cmd.op == "hu" {
                     let slice = s.slices.get(cmd.index).ok_or("slice")?;
-                    return Ok(slice.pixels.iter().flat_map(|v| v.to_le_bytes()).collect());
+                    return Ok(slice.raw_scalar());
                 }
                 if cmd.op == "segment_brush" {
                     return self.segment_brush(&cmd, bytes);
@@ -520,10 +575,13 @@ impl Imaging {
         if self.series.is_empty() {
             return Err("unsupported".into());
         }
-        for s in &mut self.series {
-            s.finalize()
+        // add is disabled once ready. Repeated catalogs need no slice reordering.
+        if !self.ready {
+            for s in &mut self.series {
+                s.finalize()
+            }
+            self.ready = true;
         }
-        self.ready = true;
         Ok(self.describe())
     }
 }

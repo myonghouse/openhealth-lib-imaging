@@ -56,3 +56,23 @@ let rgba = try await session.execute(#"{"op":"render","plane":"axial","index":80
 ```
 
 The [Z-Anatomy model](public/atlas/NOTICE.txt) is an educational reference distributed under CC BY-SA 4.0. The included tests use synthetic data. This software has not been clinically validated.
+
+### Local import diagnostics
+
+Run `cargo run --example audit -- DIRECTORY` to try each regular file independently
+and print aggregate counts. Image means add and catalog succeeded. Metadata-only
+objects may include DICOMDIR. This does not validate diagnostic accuracy or study
+grouping. Use trusted local inputs.
+
+Use the engine command `{"op":"header"}` for fast read-only metadata before
+pixel data, including files truncated inside the pixel payload. It does not
+recover missing tags or synthesize pixels. Full metadata and export still use
+the complete parser. In addition to standard DICOM character sets, the reader
+recognizes common Korean, Japanese and Latin-1 vendor labels when Specific
+Character Set is the first dataset element after Part 10 file metadata.
+
+See [DICOM import, export and reference comparison](DICOM-SUPPORT.md) for commands, formats, and limits.
+
+## Optional AI integration
+
+[Local and external AI adapters and stdio MCP](mcp/README.md) support image descriptions and validated [OHAI mask exchange](sdk/OHAI.md). No inference service is enabled by default.

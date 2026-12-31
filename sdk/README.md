@@ -103,3 +103,19 @@ Use `set`, `clear` or `delete` with a keyword or hexadecimal group and element. 
 Supported formats include `dcm`, `nii.gz`, `png`, `tiff`, `gif`, `mp4`, `csv` (waveforms), `json` (structured content), `npy`, `pdf` and `stl` (encapsulated). Raster settings include `window` [low, high], `crop` [left, top, right, bottom], `resize` [width, height], `rotate` in degrees and `fps`. DICOM compression accepts `jls` or `j2k`. The spatial DICOM path handles classic grayscale CT/MR and 90-degree rotation increments. Use an independent step for NIfTI and specialty extraction.
 
 Archive commands take a protocol (`dicomweb`, `orthanc`, `dimse`), action (`search`, `retrieve`, `store`, DIMSE `worklist`) and endpoint URL. Supply a JSON query file with `--query`, or retrieve one study with `--uid` and a new directory via `--path`. Store sends the selected files and may partially succeed if the archive rejects later objects. Check the archive before retrying. Loopback tests run with `cargo test --locked --manifest-path native/archive/Cargo.toml`.
+
+### Radiology reports
+
+`importReport(bytes, encoding?)` from the dicom entry point returns an owned
+PDF or RTF attachment by signature, or decoded plain text. The caller associates
+the result with a study. Signatures do not validate documents. Keep attachments
+in a sandboxed viewer. Text recognizes UTF-16 byte order marks, defaults to UTF-8, then tries Korean and Japanese.
+For ambiguous text or Latin-1 specify `cp949`, `euc-kr`, `shift_jis`, or
+`latin1`. An explicit encoding overrides text detection.
+
+The dicom entry point exports `encodeCanvas(canvas, key, "png" | "webp")`
+for completed FrameRenderer frames and `indexFolder(files, inspect, progress, signal)`
+for local file lists. Pass an inspect callback decoding the engine's folder_info
+JSON response. Use export_raw for axial sample bytes. See [format details](../DICOM-SUPPORT.md).
+
+See [AI adapter and MCP setup](../mcp/README.md) for the optional `@openhealth/imaging/ai` entry point.
